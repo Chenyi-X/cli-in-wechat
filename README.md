@@ -172,6 +172,7 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 | `/new` | 新会话 |
 | `/clear` | 清除所有 |
 | `/cancel` | 取消任务 |
+| `/history` | 回看 pi 最近 5 条回复正文，`/history more` 继续往前翻 |
 | `/fork` | 分支会话 |
 | `/resume` | 浏览历史会话，选编号恢复 |
 | `/resume <编号\|uuid>` | 恢复指定会话 |

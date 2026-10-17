@@ -115,6 +115,34 @@ export interface ExecResult {
   usage?: ExecResultUsage;
 }
 
+/** Query for the /history command: one page of assistant replies, newest first
+ *  walked backwards from an entry-id cursor. */
+export interface TextHistoryQuery {
+  /** Session id to read; falsy = the user has no session on this adapter. */
+  sessionId?: string;
+  /** Workspace the session belongs to (offline stores group sessions by cwd). */
+  workDir: string;
+  /** Max replies per page. */
+  limit: number;
+  /** Return replies strictly older than this entry id (paging cursor). */
+  beforeId?: string;
+}
+
+export interface TextHistoryItem {
+  /** Session entry id; doubles as the paging cursor. */
+  id: string;
+  /** Message timestamp in milliseconds, for the per-item header. */
+  time: number;
+  text: string;
+}
+
+export interface TextHistoryPage {
+  /** Oldest first, so reading order matches the conversation. */
+  items: TextHistoryItem[];
+  /** True when older replies remain before `items[0]`. */
+  hasMore: boolean;
+}
+
 /** Session-level runtime statistics exposed by adapters that can report them
  *  (pi). Returned by the optional CLIAdapter.getContext() hook, consumed by the
  *  /context command. `null` from the hook means the adapter has no live session
@@ -176,6 +204,9 @@ export interface CLIAdapter {
   /** Session-level runtime statistics for the /context command. Absent = the
    *  adapter cannot report context stats. Returning null = no live session yet. */
   getContext?(): AdapterContextStats | null;
+  /** One page of assistant reply bodies for the /history command, read from the
+   *  adapter's own persisted session. Absent = the adapter cannot look back. */
+  getTextHistory?(query: TextHistoryQuery): Promise<TextHistoryPage>;
   /** Release any long-lived resources (e.g. spawned background servers) on shutdown. */
   close?(): void;
 }

@@ -1044,3 +1044,113 @@ test('/models update is refused when the tool has no catalog to sync', async () 
 
   assert.match(messages[messages.length - 1]?.text ?? '', /无法同步模型目录/);
 });
+
+// ─── /history (pi-only) ─────────────────────────────────────────────────────
+
+test('/history shows the newest 5 replies and pages backwards by entry id', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { defaultTool: 'pi' });
+  const queries: Array<{ limit: number; beforeId?: string; sessionId?: string }> = [];
+  (router as any).registry.get = () => ({
+    name: 'pi',
+    displayName: 'Pi',
+    capabilities: { sessionResume: true },
+    getTextHistory: async (query: any) => {
+      queries.push(query);
+      return query.beforeId
+        ? { items: [{ id: 'e0', time: 0, text: 'oldest reply' }], hasMore: false }
+        : {
+            items: [
+              { id: 'e1', time: 0, text: 'first reply' },
+              { id: 'e2', time: 0, text: 'second reply' },
+            ],
+            hasMore: true,
+          };
+    },
+  });
+
+  (sessions.get('u1') as any).sessionIds.pi = 'ses-1';
+  await router.handleSlash('u1', '/history');
+
+  assert.equal(queries[0].limit, 5);
+  assert.equal(queries[0].sessionId, 'ses-1');
+  assert.equal(queries[0].beforeId, undefined);
+  const first = messages[messages.length - 1]?.text ?? '';
+  assert.match(first, /^#1\nfirst reply\n\n#2\nsecond reply/);
+  assert.match(first, /还有更早的 \| \/history more/);
+
+  await router.handleSlash('u1', '/history more');
+  assert.equal(queries[1].beforeId, 'e1');
+  const second = messages[messages.length - 1]?.text ?? '';
+  assert.match(second, /^#1\noldest reply/);
+  assert.match(second, /已到最早/);
+
+  // A fresh /history restarts at the newest page.
+  await router.handleSlash('u1', '/history');
+  assert.equal(queries[2].beforeId, undefined);
+});
+
+test('/history more stops with a notice once nothing older remains', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { defaultTool: 'pi' });
+  (router as any).registry.get = () => ({
+    name: 'pi',
+    displayName: 'Pi',
+    capabilities: { sessionResume: true },
+    getTextHistory: async (query: any) =>
+      query.beforeId
+        ? { items: [], hasMore: false }
+        : { items: [{ id: 'e1', time: 0, text: 'only reply' }], hasMore: true },
+  });
+
+  await router.handleSlash('u1', '/history');
+  await router.handleSlash('u1', '/history more');
+
+  assert.equal(messages[messages.length - 1]?.text, '没有更早的正文');
+});
+
+test('/history on a tool without the hook says pi only', async () => {
+  const { router, messages } = createRouter();
+
+  await router.handleSlash('u1', '/history');
+
+  assert.match(messages[messages.length - 1]?.text ?? '', /目前仅 pi 提供/);
+});
+
+test('/history reports read failures instead of an empty page', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { defaultTool: 'pi' });
+  (router as any).registry.get = () => ({
+    name: 'pi',
+    displayName: 'Pi',
+    capabilities: { sessionResume: true },
+    getTextHistory: async () => { throw new Error('会话文件不存在'); },
+  });
+
+  await router.handleSlash('u1', '/history');
+
+  assert.equal(messages[messages.length - 1]?.text, '读取历史失败: 会话文件不存在');
+});
+
+test('/new clears the /history cursor so the next call starts from the newest page', async () => {
+  const { router, sessions } = createRouter();
+  sessions.update('u1', { defaultTool: 'pi' });
+  const beforeIds: Array<string | undefined> = [];
+  (router as any).registry.get = () => ({
+    name: 'pi',
+    displayName: 'Pi',
+    capabilities: { sessionResume: true },
+    getTextHistory: async (query: any) => {
+      beforeIds.push(query.beforeId);
+      const id = beforeIds.length === 1 ? 'e1' : 'e0';
+      return { items: [{ id, time: 0, text: 'reply' }], hasMore: true };
+    },
+  });
+
+  await router.handleSlash('u1', '/history');
+  await router.handleSlash('u1', '/history more');
+  await router.handleSlash('u1', '/new');
+  await router.handleSlash('u1', '/history');
+
+  assert.deepEqual(beforeIds, [undefined, 'e1', undefined]);
+});

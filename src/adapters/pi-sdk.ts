@@ -8,6 +8,9 @@ import type {
   ExecResult,
   ExecResultUsage,
   IntermediateMessage,
+  TextHistoryItem,
+  TextHistoryPage,
+  TextHistoryQuery,
 } from './base.js';
 import { asString, buildMediaPrompt, summarizeToolResult, summarizeToolUse } from './base.js';
 
@@ -25,6 +28,8 @@ export interface PiEventLike {
 export interface PiMessageLike {
   role?: string;
   content?: Array<{ type?: string; text?: string; thinking?: string }> | unknown;
+  /** Unix milliseconds; used by /history for the per-item header. */
+  timestamp?: number;
   usage?: {
     input?: number;
     output?: number;
@@ -34,6 +39,21 @@ export interface PiMessageLike {
     cost?: { total?: number };
   };
   errorMessage?: string;
+}
+
+/** One persisted session entry (JSONL line minus the header). Only the fields
+ *  /history reads are declared. */
+export interface PiSessionEntryLike {
+  type?: string;
+  id?: string;
+  timestamp?: string;
+  message?: PiMessageLike;
+}
+
+/** The slice of SessionManager used to read history offline. */
+export interface PiSessionManagerLike {
+  /** Linear root→leaf branch; abandoned /fork branches are excluded. */
+  getBranch(fromId?: string): PiSessionEntryLike[];
 }
 
 /** Session-level cumulative stats as reported by AgentSession.getSessionStats(). */
@@ -233,6 +253,59 @@ export function mapPiEvent(ev: PiEventLike): IntermediateMessage[] {
   }
 
   return messages;
+}
+
+/** Flatten a session branch into assistant reply bodies. One assistant message
+ *  is one item; its text blocks are joined with a blank line. thinking and
+ *  tool calls are deliberately dropped: /history is about what the model said. */
+export function extractAssistantTexts(entries: readonly PiSessionEntryLike[]): TextHistoryItem[] {
+  const items: TextHistoryItem[] = [];
+  for (const entry of entries) {
+    if (!entry || entry.type !== 'message') continue;
+    const message = entry.message;
+    if (!message || message.role !== 'assistant') continue;
+
+    let text = '';
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!block || typeof block !== 'object') continue;
+        const b = block as { type?: unknown; text?: unknown };
+        if (b.type !== 'text' || typeof b.text !== 'string') continue;
+        const t = b.text.trim();
+        if (!t) continue;
+        text = text ? `${text}\n\n${t}` : t;
+      }
+    }
+
+    const errorMessage = typeof message.errorMessage === 'string' ? message.errorMessage.trim() : '';
+    if (errorMessage) text = text ? `${text}\n\n[错误] ${errorMessage}` : `[错误] ${errorMessage}`;
+    if (!text) continue;
+
+    const parsed = typeof message.timestamp === 'number'
+      ? message.timestamp
+      : Date.parse(String(entry.timestamp ?? ''));
+    items.push({
+      id: typeof entry.id === 'string' ? entry.id : '',
+      time: Number.isFinite(parsed) ? parsed : 0,
+      text,
+    });
+  }
+  return items;
+}
+
+/** Take one page back from `beforeId`. The cursor is an entry id rather than an
+ *  offset so replies arriving between pages cannot shift the window. */
+export function pageTextHistory(
+  items: readonly TextHistoryItem[],
+  limit: number,
+  beforeId?: string,
+): TextHistoryPage {
+  const cursor = beforeId ? items.findIndex((item) => item.id === beforeId) : -1;
+  // Unknown cursor (session rewritten, /fork, compaction) falls back to the
+  // newest page instead of returning nothing.
+  const end = cursor >= 0 ? cursor : items.length;
+  const start = Math.max(0, end - Math.max(1, limit));
+  return { items: items.slice(start, end), hasMore: start > 0 };
 }
 
 // ─── Adapter ─────────────────────────────────────────────────────────────────
@@ -509,6 +582,34 @@ export class PiAdapter implements CLIAdapter {
         toolResults: stats.toolResults ?? 0,
       },
     };
+  }
+
+  /** One page of assistant reply bodies for /history, read from the persisted
+   *  session file. Reads the branch, not the raw JSONL, so /fork branches and
+   *  compaction bookkeeping stay out of the result. */
+  async getTextHistory(query: TextHistoryQuery): Promise<TextHistoryPage> {
+    const { sessionId, workDir, limit, beforeId } = query;
+    if (!sessionId) throw new Error('还没有 pi 会话记录');
+
+    const pi = await this.sdkLoader();
+    let path: string | undefined;
+    try {
+      const sessions = await pi.SessionManager.list(workDir);
+      path = sessions.find((s) => s.id === sessionId)?.path;
+    } catch (err) {
+      throw new Error(`读取会话列表失败: ${(err as Error).message}`);
+    }
+    if (!path) throw new Error('会话文件不存在（可能已被清理，或工作目录已变）');
+
+    let entries: PiSessionEntryLike[];
+    try {
+      const manager = pi.SessionManager.open(path) as unknown as PiSessionManagerLike;
+      entries = manager.getBranch();
+    } catch (err) {
+      throw new Error(`读取会话内容失败: ${(err as Error).message}`);
+    }
+
+    return pageTextHistory(extractAssistantTexts(entries), limit, beforeId);
   }
 
   /** Read session-wide totals defensively (never crash the run on a session

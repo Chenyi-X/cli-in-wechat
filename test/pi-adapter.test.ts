@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import { DEFAULT_SETTINGS, type IntermediateMessage } from '../src/adapters/base.js';
 import {
+  extractAssistantTexts,
   mapPiEvent,
+  pageTextHistory,
   PiAdapter,
   type PiEventLike,
   type PiMessageLike,
@@ -595,4 +597,93 @@ test('PiAdapter listModels returns provider/id strings', async () => {
     ]),
   });
   assert.deepEqual(await adapter.listModels(), ['anthropic/claude-opus-4-5', 'zai/glm-5.3']);
+});
+
+// ─── /history: assistant reply bodies read from the persisted session ────────
+
+const historyBranch = [
+  { type: 'session', id: 'h0' },
+  { type: 'model_change', id: 'h1' },
+  { type: 'message', id: 'm1', message: { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1000 } },
+  {
+    type: 'message',
+    id: 'm2',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking: 'secret plan' }, { type: 'text', text: 'answer one' }],
+      timestamp: 2000,
+    },
+  },
+  {
+    type: 'message',
+    id: 'm3',
+    message: { role: 'assistant', content: [{ type: 'toolCall', toolName: 'bash' }], timestamp: 3000 },
+  },
+  {
+    type: 'message',
+    id: 'm4',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'part A' }, { type: 'text', text: 'part B' }], timestamp: 4000 },
+  },
+  {
+    type: 'message',
+    id: 'm5',
+    message: { role: 'assistant', content: [], errorMessage: 'rate limited', timestamp: 5000 },
+  },
+  { type: 'compaction', id: 'm6' },
+];
+
+function historySdkLoader() {
+  return async () => ({
+    createAgentSession: async () => { throw new Error('not used'); },
+    SessionManager: {
+      create: () => ({}),
+      open: () => ({ getBranch: () => historyBranch }),
+      list: async () => [{ id: 'ses-1', path: 'C:\sessions\ses-1.jsonl' }],
+    },
+    ModelRuntime: { create: async () => ({ getModel: () => undefined, getAvailable: async () => [] }) },
+  });
+}
+
+test('extractAssistantTexts keeps reply bodies and drops thinking/tool/empty messages', () => {
+  assert.deepEqual(extractAssistantTexts(historyBranch), [
+    { id: 'm2', time: 2000, text: 'answer one' },
+    { id: 'm4', time: 4000, text: 'part A\n\npart B' },
+    { id: 'm5', time: 5000, text: '[错误] rate limited' },
+  ]);
+});
+
+test('pageTextHistory walks back by entry id and reports what is left', () => {
+  const items = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, time: i, text: `reply ${i}` }));
+
+  const first = pageTextHistory(items, 5);
+  assert.deepEqual(first.items.map((i) => i.id), ['e2', 'e3', 'e4', 'e5', 'e6']);
+  assert.equal(first.hasMore, true);
+
+  const second = pageTextHistory(items, 5, 'e2');
+  assert.deepEqual(second.items.map((i) => i.id), ['e0', 'e1']);
+  assert.equal(second.hasMore, false);
+
+  // Unknown cursor (session rewritten) falls back to the newest page.
+  assert.deepEqual(pageTextHistory(items, 5, 'gone').items.map((i) => i.id), ['e2', 'e3', 'e4', 'e5', 'e6']);
+});
+
+test('PiAdapter getTextHistory reads the session branch for the given session id', async () => {
+  const adapter = new PiAdapter({ sdkLoader: historySdkLoader() });
+
+  const page = await adapter.getTextHistory({ sessionId: 'ses-1', workDir: 'C:\fixture-work', limit: 5 });
+  assert.deepEqual(page.items.map((i) => i.id), ['m2', 'm4', 'm5']);
+  assert.equal(page.hasMore, false);
+});
+
+test('PiAdapter getTextHistory explains a missing session instead of returning nothing', async () => {
+  const adapter = new PiAdapter({ sdkLoader: historySdkLoader() });
+
+  await assert.rejects(
+    () => adapter.getTextHistory({ workDir: 'C:\fixture-work', limit: 5 }),
+    /还没有 pi 会话记录/,
+  );
+  await assert.rejects(
+    () => adapter.getTextHistory({ sessionId: 'ses-missing', workDir: 'C:\fixture-work', limit: 5 }),
+    /会话文件不存在/,
+  );
 });

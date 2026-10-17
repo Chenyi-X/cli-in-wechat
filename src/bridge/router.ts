@@ -65,6 +65,20 @@ const TOOL_ALIASES: Record<string, string> = {
 const NORMAL_ACTIVITY_MAX_LINES_PER_MESSAGE = 12;
 const NORMAL_ACTIVITY_MAX_CHARS_PER_MESSAGE = 1400;
 const NORMAL_ACTIVITY_SPLIT_DELAY_MS = 5000;
+/** Replies per /history page (fixed: /history has no count argument). */
+const HISTORY_PAGE_SIZE = 5;
+
+/** HH:MM for today, M-D HH:MM otherwise; the /history header only needs a glance value. */
+function formatHistoryStamp(time: number): string {
+  const d = new Date(time);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  return sameDay ? clock : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock}`;
+}
 
 export class Router {
   private ilink: ILinkClient;
@@ -74,6 +88,8 @@ export class Router {
   private active = new Map<string, ActiveTask>();
   private lastResponse = new Map<string, { tool: string; text: string }>();
   private pendingQuestions = new Map<string, PendingQuestion>();
+  /** /history paging cursor per user: the oldest entry id of the last shown page. */
+  private historyCursor = new Map<string, string>();
   private _lastSessionList: Array<{ id: string; date: string; summary: string }> | null = null;
 
   constructor(ilink: ILinkClient, registry: AdapterRegistry, sessions: SessionManager, config: BridgeConfig) {
@@ -411,6 +427,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '/new  新会话',
           '/clear  清除所有',
           '/cancel  取消任务',
+          '/history  回看 pi 最近 5 条正文（/history more 继续往前）',
           '/fork  分支当前会话',
           '/resume  查看保存的会话',
           '',
@@ -501,6 +518,50 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         return true;
       }
 
+      case 'history': case 'hist': {
+        const tool = settings.defaultTool || this.config.defaultTool;
+        const adapter = this.registry.get(tool);
+        const hook = adapter?.getTextHistory;
+        if (!adapter || typeof hook !== 'function') {
+          await reply(`${adapter?.displayName || tool} 不支持历史回看（目前仅 pi 提供）`);
+          return true;
+        }
+        // /history restarts at the newest reply; /history more walks strictly
+        // older than the oldest reply of the previous page.
+        const more = /^(more|\+)$/i.test(arg.trim());
+        const beforeId = more ? this.historyCursor.get(uid) : undefined;
+        if (!more) this.historyCursor.delete(uid);
+
+        let page: import('../adapters/base.js').TextHistoryPage;
+        try {
+          page = await hook.call(adapter, {
+            sessionId: settings.sessionIds[tool],
+            workDir: settings.workDir || this.config.workDir,
+            limit: HISTORY_PAGE_SIZE,
+            beforeId,
+          });
+        } catch (err) {
+          await reply(`读取历史失败: ${(err as Error).message}`);
+          return true;
+        }
+
+        if (page.items.length === 0) {
+          await reply(beforeId ? '没有更早的正文' : '还没有 pi 的回复正文');
+          return true;
+        }
+
+        this.historyCursor.set(uid, page.items[0].id);
+        const blocks = page.items.map((item, i) => {
+          const stamp = item.time > 0 ? ` · ${formatHistoryStamp(item.time)}` : '';
+          return `#${i + 1}${stamp}\n${item.text}`;
+        });
+        const tail = page.hasMore
+          ? `— ${adapter.displayName} | 还有更早的 | /history more`
+          : `— ${adapter.displayName} | 已到最早`;
+        await reply(`${blocks.join('\n\n')}\n\n${tail}`);
+        return true;
+      }
+
       case 'models': {
         // Adapters that can enumerate models (e.g. pi via ModelRuntime) serve the
         // list themselves; otherwise keep the existing `opencode models` behavior.
@@ -563,6 +624,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
 
       case 'new': case 'n':
         this.sessions.clearSession(uid);
+        this.historyCursor.delete(uid);
         await reply('新会话');
         return true;
 
@@ -893,6 +955,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           sessionName: '', ephemeral: false, profile: '', approvalMode: '',
           includeDirs: '', extensions: '', showThoughts: false, msgMode: this.getDefaultMsgMode(),
         } as any);
+        this.historyCursor.delete(uid);
         await reply('所有设置已重置');
         return true;
 
@@ -926,6 +989,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       case 'compact': case 'compress': case 'summarize': {
         // Clear session + start fresh with summary instruction
         this.sessions.clearSession(uid);
+        this.historyCursor.delete(uid);
         await reply('会话已压缩 (新session, 旧上下文已清除)');
         return true;
       }
@@ -967,6 +1031,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         // Fork = clear session ID so next call doesn't --resume
         const tool = settings.defaultTool || this.config.defaultTool;
         this.sessions.clearSession(uid, tool);
+        this.historyCursor.delete(uid);
         await reply(`已 fork ${tool} 会话 (下次消息开始新分支)`);
         return true;
       }
@@ -1048,6 +1113,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       case 'clear': {
         this.sessions.clearSession(uid);
         this.lastResponse.delete(uid);
+        this.historyCursor.delete(uid);
         await reply('已清除所有会话和历史');
         return true;
       }
@@ -1057,6 +1123,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         if (arg.startsWith('set ')) {
           const id = arg.substring(4).trim();
           this.sessions.setSession(uid, tool, id);
+          this.historyCursor.delete(uid);
           await reply(`${tool} session → ${id}\n下条消息将 --resume 此会话`);
         } else {
           const sids = Object.entries(settings.sessionIds);
@@ -1077,6 +1144,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
             const pick = this._lastSessionList[num - 1];
             if (pick) {
               this.sessions.setSession(uid, tool, pick.id);
+              this.historyCursor.delete(uid);
               await reply(`已恢复 ${tool} 会话:\n${pick.summary}\n\nID: ${pick.id}`);
             } else {
               await reply(`无效编号，范围 1-${this._lastSessionList.length}`);
@@ -1084,6 +1152,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           } else {
             // Treat as UUID
             this.sessions.setSession(uid, tool, arg.trim());
+            this.historyCursor.delete(uid);
             await reply(`${tool} session → ${arg.trim()}`);
           }
           return true;
