@@ -370,7 +370,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '',
           '— 设置 —',
           '/status  查看所有配置',
-          '/models  查看可用模型（带编号）',
+          '/models  查看可用模型（带编号）；/models update 联网同步目录',
           '/model [编号|名]  选模型；/model 查看当前；/model default 回默认',
           '/mode <auto|safe|plan|full>  权限',
           '/effort <low|med|high|xhigh|max>  深度',
@@ -506,16 +506,42 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         // list themselves; otherwise keep the existing `opencode models` behavior.
         const modelsTool = settings.defaultTool || this.config.defaultTool;
         const modelsAdapter = this.registry.get(modelsTool);
+        const printModels = async (models: string[], note?: string) => {
+          if (models.length === 0) {
+            await reply('没有可用的模型');
+            return;
+          }
+          const current = (settings.model || '').trim();
+          const lines = models.map((m, i) => `${m === current ? '✨' : ' '} ${i + 1}. ${m}`);
+          const tail = note ? `\n\n${note}` : '';
+          await reply(`可用模型 (${models.length}个):\n${lines.join('\n')}${tail}`);
+        };
+        // /models update pulls the provider catalog from the network, then prints it.
+        // A failed sync still shows the local list so the command never dead-ends.
+        if (/^(update|net|刷新)$/i.test(arg)) {
+          if (!modelsAdapter?.syncModels) {
+            await reply(`${modelsAdapter?.displayName || modelsTool} 无法同步模型目录`);
+            return true;
+          }
+          try {
+            const synced = await modelsAdapter.syncModels();
+            await printModels(synced, '已联网同步模型目录');
+          } catch (err) {
+            await reply(`目录同步失败: ${(err as Error).message}`);
+            if (modelsAdapter.listModels) {
+              try {
+                await printModels(await modelsAdapter.listModels(), '以上为本地缓存，未联网更新');
+              } catch {
+                // The sync error is already reported; nothing left to say.
+              }
+            }
+          }
+          return true;
+        }
         if (modelsAdapter?.listModels) {
           try {
             const models = await modelsAdapter.listModels();
-            if (models.length === 0) {
-              await reply('没有可用的模型');
-              return true;
-            }
-            const current = (settings.model || '').trim();
-            const lines = models.map((m, i) => `${m === current ? '✨' : ' '} ${i + 1}. ${m}`);
-            await reply(`可用模型 (${models.length}个):\n${lines.join('\n')}\n\n回复 /model <编号> 选择`);
+            await printModels(models, '回复 /model <编号> 选择；目录陈旧时用 /models update 联网同步');
           } catch (err) {
             await reply(`获取模型列表失败: ${(err as Error).message}`);
           }

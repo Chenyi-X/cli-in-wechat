@@ -170,6 +170,9 @@ export interface CLIAdapter {
   execute(prompt: string, opts: ExecOptions): Promise<ExecResult>;
   /** List available models as `provider/id` strings, when the adapter can enumerate them. */
   listModels?(): Promise<string[]>;
+  /** Refresh the model catalog over the network, then return the list. Absent = no
+   *  catalog source to sync (the adapter's list is already static/local). */
+  syncModels?(): Promise<string[]>;
   /** Session-level runtime statistics for the /context command. Absent = the
    *  adapter cannot report context stats. Returning null = no live session yet. */
   getContext?(): AdapterContextStats | null;

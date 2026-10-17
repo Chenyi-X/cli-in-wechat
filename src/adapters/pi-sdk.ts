@@ -107,7 +107,7 @@ export interface PiModelRuntimeLike {
   getModel(providerId: string, modelId: string): unknown;
   getAvailable(): Promise<readonly PiModelLike[]>;
   /** Reloads models.json and provider config; older SDK builds may omit it. */
-  refresh?(options?: { allowNetwork?: boolean }): Promise<unknown>;
+  refresh?(options?: { allowNetwork?: boolean; force?: boolean; signal?: AbortSignal }): Promise<unknown>;
 }
 
 /** Resource loader subset needed to add SDK-side built-in extensions. */
@@ -146,6 +146,9 @@ const defaultSdkLoader: PiSdkLoader = async () =>
   (await import('@earendil-works/pi-coding-agent')) as unknown as PiSdkModule;
 
 const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+/** Cap for /models update: pi fetches the provider catalogs and caches them itself. */
+const MODEL_SYNC_TIMEOUT_MS = 15_000;
 
 // ─── Pure event mapping (fixture-testable, no SDK dependency) ────────────────
 
@@ -278,6 +281,27 @@ export class PiAdapter implements CLIAdapter {
     // invisible until restart. refresh() rereads it; the network catalog refresh stays off,
     // matching the create() path.
     await runtime.refresh?.({ allowNetwork: false });
+    const available = await runtime.getAvailable();
+    return available.map((m) => `${m.provider}/${m.id}`);
+  }
+
+  /** Pull the provider model catalog from the network; the result is cached by pi itself. */
+  async syncModels(): Promise<string[]> {
+    const runtime = await this.getModelRuntime();
+    if (!runtime.refresh) throw new Error('pi SDK 不支持目录同步');
+    try {
+      await runtime.refresh({
+        allowNetwork: true,
+        // Manual refresh: bypass pi's 4h catalog freshness window.
+        force: true,
+        signal: AbortSignal.timeout(MODEL_SYNC_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if ((err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError') {
+        throw new Error(`目录同步超时（${MODEL_SYNC_TIMEOUT_MS / 1000} 秒）`);
+      }
+      throw err;
+    }
     const available = await runtime.getAvailable();
     return available.map((m) => `${m.provider}/${m.id}`);
   }

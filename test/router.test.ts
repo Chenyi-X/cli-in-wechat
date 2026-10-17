@@ -281,7 +281,7 @@ test('/models is served by the current tool when its adapter implements listMode
 
   assert.equal(
     messages[messages.length - 1]?.text,
-    '可用模型 (2个):\n  1. zai/glm-5.3\n  2. anthropic/claude-opus-4-5\n\n回复 /model <编号> 选择',
+    '可用模型 (2个):\n  1. zai/glm-5.3\n  2. anthropic/claude-opus-4-5\n\n回复 /model <编号> 选择；目录陈旧时用 /models update 联网同步',
   );
 });
 
@@ -895,7 +895,7 @@ test('/context renders session window, cumulative tokens/cost and cache hit rate
 
 // ─── /models 编号与 /model 选择 ────────────────────────────────────────────
 
-function createRouterWithModels(models: string[]) {
+function createRouterWithModels(models: string[], sync?: () => Promise<string[]>) {
   const ctx = createRouter();
   let calls = 0;
   (ctx.router as any).registry.get = (name: string) => name === 'pi'
@@ -907,6 +907,7 @@ function createRouterWithModels(models: string[]) {
           calls += 1;
           return models;
         },
+        ...(sync ? { syncModels: sync } : {}),
       }
     : { name, displayName: name, capabilities: { sessionResume: false } };
   return { ...ctx, calls: () => calls };
@@ -1004,4 +1005,42 @@ test('/model <name> still sets the model directly', async () => {
 
   assert.equal((sessions.get('u1') as any).model, 'opencode-go/mimo-v2.6-flash');
   assert.match(messages[messages.length - 1]?.text ?? '', /model → opencode-go\/mimo-v2\.6-flash/);
+});
+
+test('/models update prints the freshly synced catalog', async () => {
+  const { router, sessions, messages } = createRouterWithModels(
+    ['a/one'],
+    async () => ['a/one', 'b/new'],
+  );
+  sessions.update('u1', { defaultTool: 'pi', model: 'b/new' } as any);
+
+  await router.handleSlash('u1', '/models update');
+
+  const text = messages[messages.length - 1]?.text ?? '';
+  assert.match(text, /可用模型 \(2个\)/);
+  assert.match(text, /✨ 2\. b\/new/);
+  assert.match(text, /已联网同步模型目录/);
+});
+
+test('/models update falls back to the local list when syncing fails', async () => {
+  const { router, sessions, messages } = createRouterWithModels(
+    ['a/one'],
+    async () => { throw new Error('目录同步超时（15 秒）'); },
+  );
+  sessions.update('u1', { defaultTool: 'pi' } as any);
+
+  await router.handleSlash('u1', '/models update');
+
+  const texts = messages.map((m) => m.text);
+  assert.ok(texts.some((t) => /目录同步失败: 目录同步超时（15 秒）/.test(t)));
+  assert.ok(texts.some((t) => /1\. a\/one/.test(t) && /以上为本地缓存，未联网更新/.test(t)));
+});
+
+test('/models update is refused when the tool has no catalog to sync', async () => {
+  const { router, sessions, messages } = createRouterWithModels(['a/one']);
+  sessions.update('u1', { defaultTool: 'codex' } as any);
+
+  await router.handleSlash('u1', '/models update');
+
+  assert.match(messages[messages.length - 1]?.text ?? '', /无法同步模型目录/);
 });

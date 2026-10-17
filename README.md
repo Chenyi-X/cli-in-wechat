@@ -124,6 +124,7 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 |---|---|---|
 | `/status` | 查看所有配置 | 通用 |
 | `/models` | 列出当前工具的模型；pi 带编号与 ✨ 当前标记 | 所有 |
+| `/models update` | 联网同步模型目录后重新列出（pi） | pi |
 | `/model [编号\|名]` | 选模型；不带参数显示当前，`default` 回默认 | 所有 |
 | `/mode <auto\|safe\|plan\|full>` | 权限模式（full=pi 专属：工具交给 pi 设置） | 所有 |
 | `/effort <low\|med\|high\|xhigh\|max>` | 思考深度 | Claude |
