@@ -12,7 +12,7 @@ import type {
   TextHistoryPage,
   TextHistoryQuery,
 } from './base.js';
-import { asString, buildMediaPrompt, summarizeToolResult, summarizeToolUse } from './base.js';
+import { asString, buildMediaPrompt, captureRawPayload, pickStringField, summarizeToolResult, summarizeToolUse } from './base.js';
 
 // ─── Structural SDK types (no SDK import — keeps this module unit-testable) ──
 // The pi package is an optional dependency and MUST NOT be statically imported
@@ -192,6 +192,18 @@ function extractToolResultText(result: unknown): string {
   return parts.join('');
 }
 
+/** pi puts the call id on tool events under one of several spellings depending on SDK
+ *  version; a missing id is fine — the result is then paired by arrival order. The field
+ *  is omitted rather than set to '' so an absent id stays visibly absent. */
+function toolCallIdOf(ev: PiEventLike): string {
+  return pickStringField(ev as Record<string, unknown>, ['toolCallId', 'tool_call_id', 'callId', 'id']);
+}
+
+function callIdField(ev: PiEventLike): { toolCallId?: string } {
+  const id = toolCallIdOf(ev);
+  return id ? { toolCallId: id } : {};
+}
+
 /** Error results may not carry the standard `content: [{type:'text'}]` shape
  *  (the SDK error path differs), so fall back to stringifying the raw result —
  *  otherwise "  ↳ Error: " would trail off with nothing after it. */
@@ -211,23 +223,34 @@ export function mapPiEvent(ev: PiEventLike): IntermediateMessage[] {
       type: 'tool_use',
       content: summarizeToolUse(toolName, ev.args),
       toolName,
+      ...callIdField(ev),
+      raw: captureRawPayload(ev.args),
     });
     return messages;
   }
 
   if (ev.type === 'tool_execution_end') {
     const toolName = typeof ev.toolName === 'string' && ev.toolName ? ev.toolName : 'Tool';
+    const resultText = ev.isError ? extractToolErrorText(ev.result) : extractToolResultText(ev.result);
     if (ev.isError) {
       const text = extractToolErrorText(ev.result);
       messages.push({
         type: 'tool_result',
         content: `  ↳ Error: ${text.substring(0, 100)}`,
         toolName,
+        ...callIdField(ev),
+        raw: captureRawPayload(text),
       });
     } else {
       const summary = summarizeToolResult(toolName, extractToolResultText(ev.result));
       if (summary) {
-        messages.push({ type: 'tool_result', content: summary, toolName });
+        messages.push({
+          type: 'tool_result',
+          content: summary,
+          toolName,
+          ...callIdField(ev),
+          raw: captureRawPayload(resultText),
+        });
       }
     }
     return messages;

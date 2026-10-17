@@ -148,8 +148,14 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 | `/ext <名>` | Extensions | Gemini |
 | `/thoughts` | 显示 AI 思考内容 | 通用 |
 | `/msgmode <verbose\|normal\|compact\|default>` | 消息详细度 | 通用 |
+| `/summarizer` | 查看活动摘要服务配置 | 通用 |
+| `/summarizer <endpoint>\|<model>\|<key>` | 写入摘要服务凭据；也可写 pi provider 名并省 key：`/summarizer opencode-go\|deepseek-v4.1-flash` | 通用 |
+| `/summarizer off` | 关闭摘要服务 | 通用 |
+| `/summarizer style [名\|一句话]` | 摘要文风；预设 `plain` `terse` `retro` `report` `diary` `story`，也可直接写要求；`default` 复位 | 通用 |
 
 `verbose` 模式会合并连续的工具调用与结果，从每批第一条工具事件起最多缓存 5 秒后发送 Activity。正文、已开启显示的思考内容到达，或任务完成时，会提前发送当前批次。实际到达时间受发送队列和接口限流影响。
+
+`normal` 模式下 Activity 超过一页（12 行 / 1400 字）时，若配置了摘要服务，会调一次独立 LLM 把这段执行写成一段散文，作为一条消息发出；超时 60 秒或报错则退回 `Activity (i/n)` 分块，并提示一次。文风分六档：`plain`（平实叙述）、`terse`（电报体）、`retro`（复盘）、`report`（结论先行）、`diary`（值班日志）、`story`（叙事），或自由文本。
 
 ### 操作
 

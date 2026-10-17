@@ -176,6 +176,13 @@ export interface IntermediateMessage {
   type: 'thinking' | 'text' | 'tool_use' | 'tool_result';
   content: string;
   toolName?: string;
+  /** Identifier of the tool call this message belongs to, when the SDK exposes one.
+   *  Lets a result be paired with its call instead of guessing by arrival order. */
+  toolCallId?: string;
+  /** Raw (truncated) tool input / result, kept only for the activity summarizer.
+   *  `content` is already condensed to one display line and cannot be summarized; the
+   *  raw payload rides along on the same message so adapters keep one emit site. */
+  raw?: string;
 }
 
 export interface AdapterCapabilities {
@@ -378,6 +385,29 @@ export function isSessionError(text: string): boolean {
 
 export function truncate(text: string, maxLen: number): string {
   return text.length > maxLen ? `${text.substring(0, maxLen)}...` : text;
+}
+
+/** Per-payload budget for the raw copy carried on `IntermediateMessage.raw`. The
+ *  summarizer reads a page of these, so a single huge bash output must not crowd out
+ *  the rest of the run. */
+export const RAW_TOOL_PAYLOAD_MAX_CHARS = 1_200;
+
+/** Compact, single-line, size-bounded rendering of a tool input or result payload.
+ *  Objects are JSON-stringified (a nested `{command}` beats `[object Object]`). */
+export function captureRawPayload(payload: unknown, maxChars = RAW_TOOL_PAYLOAD_MAX_CHARS): string {
+  if (payload === null || payload === undefined) return '';
+  let text: string;
+  if (typeof payload === 'string') {
+    text = payload;
+  } else {
+    try {
+      text = JSON.stringify(payload);
+    } catch {
+      text = asString(payload);
+    }
+  }
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  return truncate(collapsed, maxChars);
 }
 
 export function basenameFromPath(pathLike: string): string {

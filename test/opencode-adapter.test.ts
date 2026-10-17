@@ -140,10 +140,34 @@ test('OpenCode execute maps activity and preserves current argv stdin and final 
   });
   assert.deepEqual(activity, [
     { type: 'thinking', content: ' reason ' },
-    { type: 'tool_use', content: '- Shell Command: `exit 2`', toolName: 'bash' },
-    { type: 'tool_result', content: '  ↳ Exit: 2', toolName: 'bash' },
-    { type: 'tool_use', content: '- custom-tool', toolName: 'custom-tool' },
-    { type: 'tool_result', content: '  ↳ Error', toolName: 'custom-tool' },
+    {
+      type: 'tool_use',
+      content: '- Shell Command: `exit 2`',
+      toolName: 'bash',
+      toolCallId: 'call_adapter',
+      raw: '{"command":"exit 2"}',
+    },
+    {
+      type: 'tool_result',
+      content: '  ↳ Exit: 2',
+      toolName: 'bash',
+      toolCallId: 'call_adapter',
+      raw: 'Exit code 2 fixture failure must stay private',
+    },
+    {
+      type: 'tool_use',
+      content: '- custom-tool',
+      toolName: 'custom-tool',
+      toolCallId: 'call_adapter_fallback',
+      raw: '{"target":"fixture"}',
+    },
+    {
+      type: 'tool_result',
+      content: '  ↳ Error',
+      toolName: 'custom-tool',
+      toolCallId: 'call_adapter_fallback',
+      raw: 'unrecognized fixture failure must stay private',
+    },
     { type: 'text', content: ' final answer ' },
   ]);
 });

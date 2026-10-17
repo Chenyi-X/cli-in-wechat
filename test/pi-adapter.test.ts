@@ -27,6 +27,8 @@ test('mapPiEvent maps tool_execution_start to a tool_use summary', () => {
       type: 'tool_use',
       content: '- Shell Command: `echo pi-verify-ok; echo "exit_code=$?"`',
       toolName: 'bash',
+      toolCallId: 'call_b92037cc1b27451fb485a5d4ab',
+      raw: '{"command":"echo pi-verify-ok; echo \\"exit_code=$?\\""}',
     },
   ]);
 });
@@ -52,7 +54,13 @@ test('mapPiEvent maps tool_execution_end success and drops unsummarizable output
     isError: false,
   };
   assert.deepEqual(mapPiEvent(summarized), [
-    { type: 'tool_result', content: '  ↳ Exit: 2', toolName: 'bash' },
+    {
+      type: 'tool_result',
+      content: '  ↳ Exit: 2',
+      toolName: 'bash',
+      toolCallId: 'call_2',
+      raw: 'Exit code 2 boom',
+    },
   ]);
 });
 
@@ -65,7 +73,13 @@ test('mapPiEvent maps tool_execution_end errors', () => {
     isError: true,
   };
   assert.deepEqual(mapPiEvent(ev), [
-    { type: 'tool_result', content: `  ↳ Error: ${'x'.repeat(100)}`, toolName: 'bash' },
+    {
+      type: 'tool_result',
+      content: `  ↳ Error: ${'x'.repeat(100)}`,
+      toolName: 'bash',
+      toolCallId: 'call_3',
+      raw: 'x'.repeat(150),
+    },
   ]);
 });
 
@@ -80,7 +94,13 @@ test('mapPiEvent falls back to the raw result for errors without content[] block
     isError: true,
   };
   assert.deepEqual(mapPiEvent(stringResult), [
-    { type: 'tool_result', content: '  ↳ Error: command not found', toolName: 'bash' },
+    {
+      type: 'tool_result',
+      content: '  ↳ Error: command not found',
+      toolName: 'bash',
+      toolCallId: 'call_e1',
+      raw: 'command not found',
+    },
   ]);
 
   const objectResult: PiEventLike = {
@@ -91,7 +111,13 @@ test('mapPiEvent falls back to the raw result for errors without content[] block
     isError: true,
   };
   assert.deepEqual(mapPiEvent(objectResult), [
-    { type: 'tool_result', content: '  ↳ Error: {"error":"ENOENT: no such file"}', toolName: 'bash' },
+    {
+      type: 'tool_result',
+      content: '  ↳ Error: {"error":"ENOENT: no such file"}',
+      toolName: 'bash',
+      toolCallId: 'call_e2',
+      raw: '{"error":"ENOENT: no such file"}',
+    },
   ]);
 });
 
@@ -308,7 +334,7 @@ test('PiAdapter execute streams blocks and assembles result with usage', async (
 
   // Block-level intermediates only (no delta, no user echo, no unsummarized result).
   assert.deepEqual(activity, [
-    { type: 'tool_use', content: '- Shell Command: `echo hi`', toolName: 'bash' },
+    { type: 'tool_use', content: '- Shell Command: `echo hi`', toolName: 'bash', toolCallId: 'call_b92', raw: '{"command":"echo hi"}' },
     { type: 'text', content: 'final answer' },
   ]);
 

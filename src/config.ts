@@ -34,6 +34,24 @@ export interface ToolConfig {
   files?: string[];
 }
 
+/**
+ * Credentials for the activity summarizer — an independent LLM call used only when a
+ * normal-mode Activity block outgrows one WeChat page.
+ *
+ * Two shapes: `{ provider, model }` reuses a pi provider (key read from
+ * `~/.pi/agent/auth.json` at request time, never stored here), while
+ * `{ endpoint, model, apiKey }` is what `/summarizer` writes when the user pastes a key
+ * over WeChat. Absent = the feature is off and Activity keeps its batched format.
+ */
+export interface SummarizerConfig {
+  provider?: string;
+  endpoint?: string;
+  model: string;
+  apiKey?: string;
+  /** Writing style for the activity page: a preset name or free text. Absent = plain. */
+  style?: string;
+}
+
 export interface BridgeConfig {
   defaultTool: string;
   maxResponseChunkSize: number;
@@ -43,6 +61,7 @@ export interface BridgeConfig {
   allowAllUsers: boolean;
   workDir: string;
   tools: Record<string, ToolConfig>;
+  summarizer?: SummarizerConfig;
 }
 
 export const DEFAULT_MAX_RESPONSE_CHUNK_BYTES = 3_800;

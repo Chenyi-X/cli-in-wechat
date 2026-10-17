@@ -9,6 +9,7 @@ import {
   buildMediaPrompt,
   collectUtf8,
   writeStdin,
+  captureRawPayload,
   summarizeToolUse,
   summarizeToolResult,
 } from './base.js';
@@ -186,6 +187,8 @@ export class ClaudeAdapter implements CLIAdapter {
                     type: 'tool_use',
                     content: summarizeToolUse(block.name || 'Tool', block.input),
                     toolName: block.name,
+                    ...(typeof block.id === 'string' && block.id ? { toolCallId: block.id } : {}),
+                    raw: captureRawPayload(block.input),
                   });
                 }
               }
@@ -206,6 +209,8 @@ export class ClaudeAdapter implements CLIAdapter {
                     type: 'tool_result',
                     content: summary,
                     toolName: pendingToolName,
+                    ...(typeof block.tool_use_id === 'string' && block.tool_use_id ? { toolCallId: block.tool_use_id } : {}),
+                    raw: captureRawPayload(block.content),
                   });
                 }
                 pendingToolName = undefined;

@@ -1154,3 +1154,136 @@ test('/new clears the /history cursor so the next call starts from the newest pa
 
   assert.deepEqual(beforeIds, [undefined, 'e1', undefined]);
 });
+
+// ─── Activity overflow → one summarized page ────────────────
+
+/** Fourteen tool calls: over the 12-line page budget in normal mode. */
+const OVERFLOW_CALLS = Array.from({ length: 14 }, (_, i) => `- Shell Command: step ${i + 1}`);
+
+function stubOverflowAdapter(router: any, lines: string[] = OVERFLOW_CALLS): void {
+  router.registry.get = () => ({
+    name: 'codex',
+    displayName: 'Codex',
+    capabilities: { sessionResume: false },
+    execute: async (_prompt: string, options: any) => {
+      for (const content of lines) {
+        options.onIntermediate({ type: 'tool_use', content, toolName: 'bash', raw: `{"command":"step"}` });
+        options.onIntermediate({ type: 'tool_result', content: '  ↳ Exit: 0', toolName: 'bash', raw: 'ok' });
+      }
+      return { text: '任务完成', duration: 1_000, error: false };
+    },
+  });
+}
+
+function stubChatApi(responder: () => Response): () => void {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => responder()) as typeof fetch;
+  return () => { globalThis.fetch = original; };
+}
+
+test('an over-page Activity block is summarized into one message instead of batched', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { msgMode: 'normal' } as any);
+  router.config.summarizer = { endpoint: 'https://host/v1', model: 'm-1', apiKey: 'k' };
+  stubOverflowAdapter(router);
+  const restore = stubChatApi(() => new Response(JSON.stringify({
+    choices: [{ message: { content: '1. 逐步执行\n小结：完成' } }],
+  }), { status: 200 }));
+
+  try {
+    await router.exec('u1', 'codex', 'hello');
+  } finally {
+    restore();
+  }
+
+  assert.equal(messages[0].text, '正在整理活动…');
+  assert.equal(messages[1].text, 'Activity（摘要）\n逐步执行。小结：完成');
+  assert.equal(messages[1].options?.priority, 'activity');
+  assert.equal(messages.length, 3);
+  assert.match(messages[2].text, /^任务完成/);
+  assert.doesNotMatch(messages[2].text, /Activity/);
+  assert.equal(messages.filter((m) => /^Activity \(\d\/\d\)$/.test(m.text)).length, 0);
+});
+
+test('without a configured summarizer the over-page block keeps the existing batching', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { msgMode: 'normal' } as any);
+  stubOverflowAdapter(router);
+  (router as any).sleep = async () => {};
+
+  await router.exec('u1', 'codex', 'hello');
+
+  const batches = messages.filter((m) => m.text.startsWith('Activity ('));
+  assert.ok(batches.length > 1);
+  assert.ok(messages.every((m) => !m.text.includes('摘要服务不可用')));
+});
+
+test('a failed summary falls back to batching and says so only once per session', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { msgMode: 'normal' } as any);
+  router.config.summarizer = { endpoint: 'https://host/v1', model: 'm-1', apiKey: 'k' };
+  stubOverflowAdapter(router);
+  (router as any).sleep = async () => {};
+  const restore = stubChatApi(() => new Response('{"error":"quota"}', { status: 500 }));
+
+  try {
+    await router.exec('u1', 'codex', 'hello');
+    await router.exec('u1', 'codex', 'hello again');
+  } finally {
+    restore();
+  }
+
+  const notices = messages.filter((m) => m.text.includes('摘要服务不可用，已改分块'));
+  assert.equal(notices.length, 1);
+  assert.ok(messages.filter((m) => m.text.startsWith('Activity (')).length > 1);
+});
+
+test('/new resets the summarizer notice so a later fallback is reported again', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { msgMode: 'normal' } as any);
+  router.config.summarizer = { endpoint: 'https://host/v1', model: 'm-1', apiKey: 'k' };
+  stubOverflowAdapter(router);
+  (router as any).sleep = async () => {};
+  const restore = stubChatApi(() => new Response('nope', { status: 500 }));
+
+  try {
+    await router.exec('u1', 'codex', 'hello');
+    await router.handleSlash('u1', '/new');
+    await router.exec('u1', 'codex', 'hello');
+  } finally {
+    restore();
+  }
+
+  assert.equal(messages.filter((m) => m.text.includes('摘要服务不可用，已改分块')).length, 2);
+});
+
+test('/summarizer without arguments explains how to configure it', async () => {
+  const { router, messages } = createRouter();
+
+  await router.handleSlash('u1', '/summarizer');
+
+  const text = messages[messages.length - 1]?.text ?? '';
+  assert.match(text, /摘要服务: 未配置/);
+  assert.match(text, /\/summarizer <endpoint>\|<model>\|<key>/);
+});
+
+test('/summarizer rejects a malformed argument with the syntax instead of writing config', async () => {
+  const { router, messages } = createRouter();
+
+  await router.handleSlash('u1', '/summarizer https://host/v1');
+
+  assert.match(messages[messages.length - 1]?.text ?? '', /格式: \/summarizer/);
+  assert.equal(router.config.summarizer, undefined);
+});
+
+test('/summarize is no longer an alias of /compact and answers as unknown', async () => {
+  const { router, sessions, messages } = createRouter();
+  sessions.update('u1', { defaultTool: 'pi', sessionIds: { pi: 'sess-1' } } as any);
+  let cleared = 0;
+  (router as any).sessions.clearSession = () => { cleared += 1; };
+
+  await router.handleSlash('u1', '/summarize');
+
+  assert.equal(cleared, 0);
+  assert.match(messages[messages.length - 1]?.text ?? '', /未知命令: \/summarize/);
+});

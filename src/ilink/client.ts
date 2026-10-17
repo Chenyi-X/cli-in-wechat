@@ -27,6 +27,7 @@ import { OutboxStore, type OutboxItem } from './outbox.js';
 import { QuotaManager } from './quota.js';
 import { classifyApiFailure, type ApiErrorDetails, type SendResult } from './send-result.js';
 import { DeliveryDiagnostics } from './diagnostics.js';
+import { scrubSecrets } from '../utils/secret-scrub.js';
 
 const CHANNEL_VERSION = '1.0.2';
 const HTTP_TIMEOUT_MS = 45_000;
@@ -429,10 +430,12 @@ export class ILinkClient {
       });
     }
 
-    log.debug(`[msg] item_list=${JSON.stringify(redactSecrets(msg.item_list))}`);
+    log.debug(`[msg] item_list=${scrubSecrets(JSON.stringify(redactSecrets(msg.item_list)))}`);
     const { text, refText, mediaItems } = await parseMessage(msg);
 
-    log.debug(`收到 [${msg.from_user_id.substring(0, 12)}...]: ${text.substring(0, 60)}${mediaItems.length > 0 ? ` (+${mediaItems.length} media)` : ''}`);
+    // Scrub before truncating: a key that starts near the 60-char cut would otherwise
+    // leave its head in the log.
+    log.debug(`收到 [${msg.from_user_id.substring(0, 12)}...]: ${scrubSecrets(text).substring(0, 60)}${mediaItems.length > 0 ? ` (+${mediaItems.length} media)` : ''}`);
 
     if (!text && !refText && mediaItems.length === 0) {
       this.quota.completeInbound(msg.from_user_id, msg.message_id);

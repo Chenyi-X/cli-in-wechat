@@ -1,5 +1,5 @@
 import type { IntermediateMessage } from './base.js';
-import { summarizeToolResult, summarizeToolUse } from './base.js';
+import { captureRawPayload, summarizeToolResult, summarizeToolUse } from './base.js';
 
 export interface ParsedOpenCodeJsonl {
   text: string;
@@ -64,10 +64,13 @@ export function parseOpenCodeJsonl(
     } else if (type === 'tool_use' && hasStructuredPart) {
       const toolName = nonEmptyString(part.tool) || 'Tool';
       const state = record(part.state);
+      const toolCallId = nonEmptyString(part.callID) || nonEmptyString(part.id);
       onIntermediate?.({
         type: 'tool_use',
         content: summarizeToolUse(toolName, state.input),
         toolName,
+        ...(toolCallId ? { toolCallId } : {}),
+        raw: captureRawPayload(state.input),
       });
 
       const error = nonEmptyString(state.error);
@@ -76,7 +79,13 @@ export function parseOpenCodeJsonl(
         ? summarizeToolResult(toolName, error) || '  ↳ Error'
         : summarizeToolResult(toolName, output);
       if (summary) {
-        onIntermediate?.({ type: 'tool_result', content: summary, toolName });
+        onIntermediate?.({
+          type: 'tool_result',
+          content: summary,
+          toolName,
+          ...(toolCallId ? { toolCallId } : {}),
+          raw: captureRawPayload(error || output),
+        });
       }
     }
 

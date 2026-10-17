@@ -1,7 +1,7 @@
 import { log } from '../utils/logger.js';
 import { DEFAULT_CLI_TIMEOUT } from '../config.js';
 import type { CLIAdapter, ExecOptions, ExecResult, AdapterCapabilities, IntermediateMessage } from './base.js';
-import { commandExists, spawnProc, setupAbort, setupTimeout, stripAnsi, summarizeToolUse, summarizeToolResult } from './base.js';
+import { commandExists, spawnProc, setupAbort, setupTimeout, stripAnsi, captureRawPayload, summarizeToolUse, summarizeToolResult } from './base.js';
 import type { DownloadedMedia } from '../utils/media.js';
 import { copyMediaToWorkDir } from '../utils/media.js';
 import { execSync } from 'node:child_process';
@@ -57,6 +57,7 @@ function emitToolStateEvents(
   toolName: string,
   state: ToolState,
   onIntermediate?: (msg: IntermediateMessage) => void,
+  toolCallId?: string,
 ): void {
   if (!onIntermediate) return;
 
@@ -70,6 +71,8 @@ function emitToolStateEvents(
         type: 'tool_use',
         content: summarizeToolUse(toolName, state.input),
         toolName,
+        ...(toolCallId ? { toolCallId } : {}),
+        raw: captureRawPayload(state.input),
       });
       break;
     case 'completed':
@@ -80,6 +83,8 @@ function emitToolStateEvents(
             type: 'tool_result',
             content: summary,
             toolName,
+            ...(toolCallId ? { toolCallId } : {}),
+            raw: captureRawPayload(state.output),
           });
         }
       }
@@ -89,6 +94,8 @@ function emitToolStateEvents(
         type: 'tool_result',
         content: `  ↳ Error: ${(state.error || '').substring(0, 100)}`,
         toolName,
+        ...(toolCallId ? { toolCallId } : {}),
+        raw: captureRawPayload(state.error),
       });
       break;
   }
@@ -318,7 +325,7 @@ private resolveModelArg(model: string, workDir?: string): string {
                 if (seenToolCallIds.has(key)) continue;
                 seenToolCallIds.add(key);
 
-                emitToolStateEvents(toolName, toolPart.state, streamIntermediate ? onIntermediate : undefined);
+                emitToolStateEvents(toolName, toolPart.state, streamIntermediate ? onIntermediate : undefined, callId || undefined);
               }
               break;
             }

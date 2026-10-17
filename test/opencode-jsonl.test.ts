@@ -19,8 +19,20 @@ test('maps OpenCode text reasoning and terminal tool state in source order', () 
   });
   assert.deepEqual(activity, [
     { type: 'thinking', content: '先检查目录。' },
-    { type: 'tool_use', content: '- Shell Command: `npm test`', toolName: 'bash' },
-    { type: 'tool_result', content: '  ↳ Exit: 0', toolName: 'bash' },
+    {
+      type: 'tool_use',
+      content: '- Shell Command: `npm test`',
+      toolName: 'bash',
+      toolCallId: 'call_shell_ok',
+      raw: '{"command":"npm test"}',
+    },
+    {
+      type: 'tool_result',
+      content: '  ↳ Exit: 0',
+      toolName: 'bash',
+      toolCallId: 'call_shell_ok',
+      raw: 'Exit code 0 all tests passed',
+    },
     { type: 'text', content: '检查完成。' },
   ]);
 });
@@ -31,10 +43,34 @@ test('summarizes state.error when recognized and otherwise uses a fixed fallback
 
   assert.equal(parsed.hasError, true);
   assert.deepEqual(activity, [
-    { type: 'tool_use', content: '- Shell Command: `exit 2`', toolName: 'bash' },
-    { type: 'tool_result', content: '  ↳ Exit: 2', toolName: 'bash' },
-    { type: 'tool_use', content: '- custom-tool', toolName: 'custom-tool' },
-    { type: 'tool_result', content: '  ↳ Error', toolName: 'custom-tool' },
+    {
+      type: 'tool_use',
+      content: '- Shell Command: `exit 2`',
+      toolName: 'bash',
+      toolCallId: 'call_shell_error',
+      raw: '{"command":"exit 2"}',
+    },
+    {
+      type: 'tool_result',
+      content: '  ↳ Exit: 2',
+      toolName: 'bash',
+      toolCallId: 'call_shell_error',
+      raw: 'Exit code 2 Permission denied',
+    },
+    {
+      type: 'tool_use',
+      content: '- custom-tool',
+      toolName: 'custom-tool',
+      toolCallId: 'call_custom_error',
+      raw: '{"target":"fixture"}',
+    },
+    {
+      type: 'tool_result',
+      content: '  ↳ Error',
+      toolName: 'custom-tool',
+      toolCallId: 'call_custom_error',
+      raw: 'Unrecognized private failure detail',
+    },
   ]);
 });
 
@@ -83,8 +119,8 @@ test('skips tool_use records with malformed part values and continues with later
   assert.equal(parsed.text, 'still valid');
   assert.equal(parsed.sessionId, 'ses_after_bad_part');
   assert.deepEqual(activity, [
-    { type: 'tool_use', content: '- Shell Command: `npm test`', toolName: 'bash' },
-    { type: 'tool_result', content: '  ↳ Exit: 0', toolName: 'bash' },
+    { type: 'tool_use', content: '- Shell Command: `npm test`', toolName: 'bash', raw: '{"command":"npm test"}' },
+    { type: 'tool_result', content: '  ↳ Exit: 0', toolName: 'bash', raw: 'Exit code 0' },
     { type: 'text', content: 'still valid' },
   ]);
 });

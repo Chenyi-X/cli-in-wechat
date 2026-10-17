@@ -8,9 +8,24 @@ import { AdapterRegistry } from '../adapters/registry.js';
 import { SessionManager } from './session.js';
 import { formatResponse, formatTokens } from './formatter.js';
 import type { WeixinMessage } from '../ilink/types.js';
-import type { BridgeConfig } from '../config.js';
-import { DEFAULT_SETTINGS, type AskUserRequest, type MsgMode } from '../adapters/base.js';
+import type { BridgeConfig, SummarizerConfig } from '../config.js';
+import { loadConfig, saveConfig } from '../config.js';
+import { DEFAULT_SETTINGS, type AskUserRequest, type MsgMode, type IntermediateMessage } from '../adapters/base.js';
 import type { DownloadedMedia } from '../utils/media.js';
+import { maskSecret } from '../utils/secret-scrub.js';
+import {
+  probeSummarizer,
+  resolveStyleInstruction,
+  summarizeActivity,
+  SUMMARY_STYLE_NAMES,
+  type ActivityRecord,
+} from '../summarizer/activity-summary.js';
+import {
+  providerModels,
+  readPiKey,
+  resolveProviderEndpoint,
+  resolveSummarizerCredentials,
+} from '../summarizer/credentials.js';
 
 interface ActiveTask { abort: AbortController; tool: string }
 interface PendingQuestion { resolve: (answer: string) => void; timeout: ReturnType<typeof setTimeout>; toolName: string }
@@ -65,6 +80,80 @@ const TOOL_ALIASES: Record<string, string> = {
 const NORMAL_ACTIVITY_MAX_LINES_PER_MESSAGE = 12;
 const NORMAL_ACTIVITY_MAX_CHARS_PER_MESSAGE = 1400;
 const NORMAL_ACTIVITY_SPLIT_DELAY_MS = 5000;
+/** Shown while the summarizer is working, and repeated only when the same session
+ *  hits the fallback again after a reset. */
+const ACTIVITY_SUMMARY_PENDING_NOTICE = '正在整理活动…';
+const ACTIVITY_SUMMARY_DEGRADED_NOTICE = '[摘要服务不可用，已改分块]';
+
+/** Pair a tool result with the call it belongs to. The SDK id is authoritative when
+ *  present; otherwise the most recent call of the same tool that has no result yet is
+ *  the honest guess, which matches how these adapters emit (call → result, in order). */
+export function attachActivityResult(records: ActivityRecord[], msg: IntermediateMessage): void {
+  const raw = msg.raw;
+  if (!raw || records.length === 0) return;
+
+  if (msg.toolCallId) {
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (records[i].toolCallId === msg.toolCallId) {
+        if (!records[i].result) records[i].result = raw;
+        return;
+      }
+    }
+  }
+
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.result) continue;
+    if (!msg.toolName || !record.toolName || record.toolName === msg.toolName) {
+      record.result = raw;
+      return;
+    }
+    break;
+  }
+
+  const last = records[records.length - 1];
+  if (last && !last.result) last.result = raw;
+}
+
+/** Parse `/summarizer` arguments: `<endpoint-or-provider>|<model>[|<key>]`.
+ *  Returns a user-facing error string instead of throwing — this runs inside the
+ *  command switch, where a throw would swallow the reply. */
+export type SummarizerParseResult =
+  | { ok: true; endpoint: string; model: string; apiKey?: string; provider?: string }
+  | { ok: false; error: string };
+
+export function parseSummarizerArg(arg: string): SummarizerParseResult {
+  const trimmed = arg.trim();
+  const parts = trimmed.split('|').map((part) => part.trim());
+  if (parts.length < 2) {
+    return {
+      ok: false,
+      error: [
+        '格式: /summarizer <endpoint>|<model>|<key>',
+        '或复用 pi provider: /summarizer <provider>|<model>',
+        '查看: /summarizer   关闭: /summarizer off',
+      ].join('\n'),
+    };
+  }
+
+  if (parts.length > 3) {
+    return { ok: false, error: '字段过多，用 | 分隔 endpoint、model、key 三段。' };
+  }
+
+  const [target, model, key] = parts;
+  if (!target) return { ok: false, error: '端点为空。' };
+  if (!model) return { ok: false, error: '模型名为空。' };
+
+  const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(target);
+  return {
+    ok: true,
+    endpoint: isUrl ? target : '',
+    provider: isUrl ? undefined : target,
+    model,
+    apiKey: key || undefined,
+  };
+}
+
 /** Replies per /history page (fixed: /history has no count argument). */
 const HISTORY_PAGE_SIZE = 5;
 
@@ -90,6 +179,9 @@ export class Router {
   private pendingQuestions = new Map<string, PendingQuestion>();
   /** /history paging cursor per user: the oldest entry id of the last shown page. */
   private historyCursor = new Map<string, string>();
+  /** Users already told that the summarizer fell back, so a long run does not repeat
+   *  the same notice for every overflow. Cleared by /new, /clear and /reset. */
+  private summarizerNoticeSent = new Set<string>();
   private _lastSessionList: Array<{ id: string; date: string; summary: string }> | null = null;
 
   constructor(ilink: ILinkClient, registry: AdapterRegistry, sessions: SessionManager, config: BridgeConfig) {
@@ -171,6 +263,154 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
     }
 
     return finalModel;
+  }
+
+  private async handleSummarizerCommand(uid: string, arg: string): Promise<void> {
+    const reply = (msg: string) => this.ilink.sendText(uid, msg);
+    const normalized = arg.trim();
+
+    if (/^style(\s|$)/i.test(normalized)) {
+      await this.handleSummarizerStyle(uid, normalized.replace(/^style\s*/i, '').trim());
+      return;
+    }
+
+    if (!normalized || normalized === 'show' || normalized === 'status') {
+      await reply(this.describeSummarizerStatus());
+      return;
+    }
+
+    if (normalized === 'off' || normalized === 'clear' || normalized === 'reset') {
+      const latest = loadConfig();
+      delete latest.summarizer;
+      saveConfig(latest);
+      this.config.summarizer = undefined;
+      await reply('摘要服务已关闭，Activity 超页时恢复分块发送。');
+      return;
+    }
+
+    const parsed = parseSummarizerArg(normalized);
+    if (!parsed.ok) {
+      await reply(parsed.error);
+      return;
+    }
+
+    // A provider name resolves through the local pi catalog, so the endpoint stays in
+    // sync with pi's own model list instead of being frozen into the bridge config.
+    const endpoint = parsed.endpoint
+      || (parsed.provider ? resolveProviderEndpoint(parsed.provider, parsed.model) : undefined)
+      || '';
+    if (!endpoint) {
+      const known = parsed.provider ? providerModels(parsed.provider) : [];
+      await reply(known.length > 0
+        ? `未能解析 ${parsed.provider} 的端点。它的模型: ${known.slice(0, 12).join(', ')}`
+        : `未能解析 ${parsed.provider || '端点'}。也可以直接给完整 URL：/summarizer https://host/v1|<model>|<key>`);
+      return;
+    }
+
+    const apiKey = parsed.apiKey || (parsed.provider ? readPiKey(parsed.provider) : undefined);
+    if (!apiKey) {
+      await reply(`未找到 ${parsed.provider || '端点'} 的密钥。
+格式: /summarizer <endpoint>|<model>|<key>`);
+      return;
+    }
+
+    const next: SummarizerConfig = parsed.provider
+      ? { provider: parsed.provider, model: parsed.model, ...(parsed.apiKey ? { apiKey: parsed.apiKey } : {}) }
+      : { endpoint, model: parsed.model, apiKey: parsed.apiKey };
+    // Style is a separate preference; re-writing credentials must not reset it.
+    const existingStyle = this.config.summarizer?.style;
+    if (existingStyle) next.style = existingStyle;
+
+    // Persist before probing: a failed probe is often transient (quota, network) and
+    // asking the user to paste the key again is exactly what this command exists to
+    // avoid.
+    const latest = loadConfig();
+    latest.summarizer = next;
+    saveConfig(latest);
+    this.config.summarizer = next;
+
+    const creds = resolveSummarizerCredentials(next);
+    const probe = creds ? await probeSummarizer(creds) : { ok: false, detail: '配置不完整' };
+
+    await reply([
+      '摘要服务已写入 config.json',
+      `端点: ${endpoint}`,
+      `模型: ${next.model}`,
+      `密钥: ${maskSecret(apiKey)}`,
+      `探活: ${probe.ok ? probe.detail : `失败：${probe.detail}`}`,
+      probe.ok ? '' : '凭据已保存；任务结束时如仍不可用会自动回退到分块。',
+      '建议 2 分钟内撤回上面那条含密钥的消息。',
+    ].filter(Boolean).join('\n'));
+  }
+
+  private async handleSummarizerStyle(uid: string, arg: string): Promise<void> {
+    const reply = (msg: string) => this.ilink.sendText(uid, msg);
+    const current = this.config.summarizer;
+
+    if (!arg) {
+      await reply([
+        `当前风格: ${current?.style || 'plain（默认）'}`,
+        `可选: ${SUMMARY_STYLE_NAMES.join(' / ')}`,
+        '也可直接写一句要求，例如：/summarizer style 像给同事口头说明，不用形容词',
+        '复位: /summarizer style default',
+      ].join('\n'));
+      return;
+    }
+
+    if (!current) {
+      await reply('先配置摘要服务再用 style：/summarizer <provider>|<model>');
+      return;
+    }
+
+    const isDefault = ['default', 'reset', 'plain', '默认'].includes(arg.toLowerCase());
+    const next: SummarizerConfig = { ...current };
+    if (isDefault) delete next.style;
+    else next.style = arg;
+
+    const latest = loadConfig();
+    latest.summarizer = next;
+    saveConfig(latest);
+    this.config.summarizer = next;
+
+    await reply(isDefault
+      ? '风格已复位为 plain'
+      : `风格 → ${arg}\n生效于：${resolveStyleInstruction(arg)}`);
+  }
+
+  private describeSummarizerStatus(): string {
+    const cfg = this.config.summarizer;
+    if (!cfg) {
+      return [
+        '摘要服务: 未配置',
+        'Activity 超过一页时按 (i/n) 分块发送。',
+        '',
+        '配置: /summarizer <endpoint>|<model>|<key>',
+        '复用 pi provider: /summarizer <provider>|<model>',
+        '例: /summarizer opencode-go|deepseek-v4.1-flash',
+        '关闭: /summarizer off',
+      ].join('\n');
+    }
+
+    const key = cfg.apiKey || (cfg.provider ? readPiKey(cfg.provider) : undefined);
+    const endpoint = cfg.endpoint
+      || (cfg.provider ? resolveProviderEndpoint(cfg.provider, cfg.model) : '')
+      || '未解析到';
+    return [
+      '摘要服务: 已配置',
+      `端点: ${endpoint}`,
+      `模型: ${cfg.model}`,
+      `来源: ${cfg.provider ? `pi:${cfg.provider}` : 'config.json'}`,
+      `密钥: ${maskSecret(key)}`,
+      `风格: ${cfg.style || 'plain（默认）'}`,
+      '超时 60 秒；失败时 Activity 回退到分块。',
+    ].join('\n');
+  }
+
+  /** Mirrors the splitter's single-message test, so "does it fit one page" is decided
+   *  in exactly one place worth trusting: the same limits the splitter enforces. */
+  private fitsOneActivityPage(lines: string[]): boolean {
+    if (lines.length > NORMAL_ACTIVITY_MAX_LINES_PER_MESSAGE) return false;
+    return ['Activity', ...lines].join('\n').length <= NORMAL_ACTIVITY_MAX_CHARS_PER_MESSAGE;
   }
 
   private splitNormalActivityLines(lines: string[]): string[][] {
@@ -410,6 +650,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '/thinking  已弃用(Kimi 新版无 --thinking)',
           '/thoughts  显示AI思考内容',
           '/msgmode <verbose|normal|compact|default>  消息详细度',
+          '/summarizer  配置活动摘要服务凭据（超页时用一页摘要代替分块）',
           '',
           '— 操作 —',
           '/diff  查看git差异',
@@ -443,6 +684,11 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '@tool1>tool2  链式调用',
         ].join('\n'));
         return true;
+
+      case 'summarizer': {
+        await this.handleSummarizerCommand(uid, arg);
+        return true;
+      }
 
       case 'status': case 'st': {
         const def = settings.defaultTool || this.config.defaultTool;
@@ -625,6 +871,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       case 'new': case 'n':
         this.sessions.clearSession(uid);
         this.historyCursor.delete(uid);
+        this.summarizerNoticeSent.delete(uid);
         await reply('新会话');
         return true;
 
@@ -956,6 +1203,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           includeDirs: '', extensions: '', showThoughts: false, msgMode: this.getDefaultMsgMode(),
         } as any);
         this.historyCursor.delete(uid);
+        this.summarizerNoticeSent.delete(uid);
         await reply('所有设置已重置');
         return true;
 
@@ -986,10 +1234,13 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       // 操作类 (转化为 prompt 发给当前工具)
       // ═══════════════════════════════════════════
 
-      case 'compact': case 'compress': case 'summarize': {
+      // No aliases: `/summarize` read as the activity summarizer, which is a different
+      // command one letter away.
+      case 'compact': {
         // Clear session + start fresh with summary instruction
         this.sessions.clearSession(uid);
         this.historyCursor.delete(uid);
+        this.summarizerNoticeSent.delete(uid);
         await reply('会话已压缩 (新session, 旧上下文已清除)');
         return true;
       }
@@ -1114,6 +1365,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         this.sessions.clearSession(uid);
         this.lastResponse.delete(uid);
         this.historyCursor.delete(uid);
+        this.summarizerNoticeSent.delete(uid);
         await reply('已清除所有会话和历史');
         return true;
       }
@@ -1587,6 +1839,9 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
     const stripSendFileMarkers = createSendFileMarkerStripper();
     const activityLines: string[] = [];
     const finalActivityLines: string[] = [];
+    /** Raw tool payloads for the summarizer; `finalActivityLines` is already condensed
+     *  to one display line per call and cannot be summarized back into a flow. */
+    const activityRecords: ActivityRecord[] = [];
     let textFlushTimer: ReturnType<typeof setTimeout> | null = null;
     let activityFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1645,6 +1900,11 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         case 'tool_use':
           if (msgMode === 'normal') {
             finalActivityLines.push(content || `- ${msg.toolName || 'Tool'}`);
+            activityRecords.push({
+              toolCallId: msg.toolCallId,
+              toolName: msg.toolName,
+              use: msg.raw || content || '',
+            });
           } else if (msgMode === 'verbose') {
             // Boundary: flush pending text first, then append activity.
             flushTextBatch();
@@ -1679,6 +1939,8 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           break;
         }
         case 'tool_result':
+          // normal mode keeps results off-screen, but the summarizer needs them.
+          if (msgMode === 'normal') attachActivityResult(activityRecords, msg);
           if (msgMode === 'verbose' && content) {
             flushTextBatch();
             activityLines.push(content);
@@ -1722,19 +1984,50 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         failedFiles.length > 0 ? `\n[⚠️ 文件发送失败: ${failedFiles.join('; ')}]` : '',
       ].join('');
 
-      const splitActivitySent = msgMode === 'normal' && finalActivityLines.length > 0
+      // Over one page → ask the summarizer for a single condensed page instead of
+      // splitting into Activity (1/n), (2/n)… Any failure falls back to the split.
+      let summaryPageSent = false;
+      let summarizerDegraded = false;
+      if (msgMode === 'normal' && finalActivityLines.length > 0 && !this.fitsOneActivityPage(finalActivityLines)) {
+        const creds = resolveSummarizerCredentials(this.config.summarizer);
+        if (creds) {
+          await this.sendTextAfterConfirmation(uid, ACTIVITY_SUMMARY_PENDING_NOTICE, {
+            priority: 'activity',
+            generation: taskGeneration,
+          }, `${toolName}:activity-pending`);
+          const page = await summarizeActivity(activityRecords, creds, prompt, this.config.summarizer?.style);
+          if (page) {
+            await this.sendTextAfterConfirmation(uid, `Activity（摘要）\n${page}`, {
+              priority: 'activity',
+              generation: taskGeneration,
+            }, `${toolName}:activity-summary`);
+            summaryPageSent = true;
+          } else {
+            summarizerDegraded = true;
+          }
+        }
+      }
+
+      // One notice per session: a long run can overflow on every turn, and repeating the
+      // same line would be noisier than the batching it is describing.
+      const summarizerNotice = summarizerDegraded && !this.summarizerNoticeSent.has(uid)
+        ? `\n${ACTIVITY_SUMMARY_DEGRADED_NOTICE}`
+        : '';
+      if (summarizerDegraded) this.summarizerNoticeSent.add(uid);
+
+      const splitActivitySent = !summaryPageSent && msgMode === 'normal' && finalActivityLines.length > 0
         ? await this.sendNormalActivityBatches(uid, finalActivityLines, taskGeneration)
         : false;
 
-      const finalActivityBlock = msgMode === 'normal' && finalActivityLines.length > 0 && !splitActivitySent
+      const finalActivityBlock = msgMode === 'normal' && finalActivityLines.length > 0 && !splitActivitySent && !summaryPageSent
         ? `Activity\n${finalActivityLines.join('\n')}\n\n`
         : '';
 
       // If text was already streamed, only send footer (avoid duplicate large-body resend).
       if (hasStreamedText) {
         const tailNotice = intermediateSendFailed
-          ? `${notice}[部分中间消息发送失败]${sentNotice}`
-          : `${notice}${sentNotice}`;
+          ? `${notice}[部分中间消息发送失败]${sentNotice}${summarizerNotice}`
+          : `${notice}${sentNotice}${summarizerNotice}`;
         await this.sendTextAfterConfirmation(uid, formatResponse(`${finalActivityBlock}${tailNotice}`.trim(), {
           tool: adapter.displayName,
           duration: result.duration || (Date.now() - start),
@@ -1743,7 +2036,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         }), { priority: 'final', generation: taskGeneration }, `${toolName}:final`);
       } else {
         // compact mode or no streamed text: send full result
-        await this.sendTextAfterConfirmation(uid, formatResponse(`${finalActivityBlock}${notice}${cleanText}${sentNotice}`, {
+        await this.sendTextAfterConfirmation(uid, formatResponse(`${finalActivityBlock}${notice}${cleanText}${sentNotice}${summarizerNotice}`, {
           tool: adapter.displayName,
           duration: result.duration || (Date.now() - start),
           error: result.error,
