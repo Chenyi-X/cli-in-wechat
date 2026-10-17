@@ -168,7 +168,8 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 | `/init` | 创建项目配置文件 |
 | `/files` | 目录结构 |
 | `/compact` | 压缩上下文 |
-| `/stats` | 使用统计 |
+| `/stats` | 使用统计（`/cost`、`/usage` 同义） |
+| `/context` | 会话 token 统计（pi） |
 | `/send <文件路径>` | 发送本地文件到微信 |
 
 ### 会话
@@ -182,7 +183,7 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 | `/fork` | 分支会话 |
 | `/resume` | 浏览历史会话，选编号恢复 |
 | `/resume <编号\|uuid>` | 恢复指定会话 |
-| `/session` | 查看当前会话 ID |
+| `/session` | 查看当前会话 ID（`/continue` 同义） |
 | `/session set <id>` | 跨通道漫游 |
 
 ### 快捷

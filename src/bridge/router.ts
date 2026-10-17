@@ -399,7 +399,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       return [
         '摘要服务: 已关闭',
         'Activity 超过一页时按 (i/n) 分块发送。',
-        '重新开启: /summarizer on',
+        '开启: /summarizer on',
       ].join('\n');
     }
 
@@ -411,6 +411,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         '',
         '直接给凭据: /summarizer <endpoint>|<model>|<key>',
         '或复用 pi provider: /summarizer <provider>|<model>',
+        '关闭: /summarizer off',
       ].join('\n');
     }
 
@@ -422,6 +423,9 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       `密钥: ${maskSecret(creds.apiKey)}`,
       `风格: ${cfg?.style || 'plain（默认）'}`,
       '超时 60 秒；失败时 Activity 回退到分块。',
+      '',
+      `换文风: /summarizer style <${SUMMARY_STYLE_NAMES.join('|')}>`,
+      '换凭据: /summarizer <provider>|<model>   关闭: /summarizer off',
     ].join('\n');
   }
 
@@ -669,7 +673,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '/thinking  已弃用(Kimi 新版无 --thinking)',
           '/thoughts  显示AI思考内容',
           '/msgmode <verbose|normal|compact|default>  消息详细度',
-          '/summarizer  配置活动摘要服务凭据（超页时用一页摘要代替分块）',
+          '/summarizer [on|off|style <名>]  活动摘要服务，默认开启，超页时改发一页散文',
           '',
           '— 操作 —',
           '/diff  查看git差异',
@@ -679,7 +683,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '/init  创建项目配置文件',
           '/files  列出目录结构',
           '/compact  压缩上下文(清session)',
-          '/stats  使用统计',
+          '/stats  使用统计（/cost /usage 同义）',
           '/context  会话token统计(pi)',
           '/send <文件路径>  发送文件到微信',
           '',
@@ -689,7 +693,8 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           '/cancel  取消任务',
           '/history  回看 pi 最近 5 条正文（/history more 继续往前）',
           '/fork  分支当前会话',
-          '/resume  查看保存的会话',
+          '/resume  查看保存的会话；/resume <编号> 恢复',
+          '/session  查看当前会话 ID；/session set <id> 接续指定会话（/continue 同义）',
           '',
           '— 快捷 —',
           '/yolo  auto+effort max',
