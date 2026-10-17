@@ -897,15 +897,19 @@ test('/context renders session window, cumulative tokens/cost and cache hit rate
 
 function createRouterWithModels(models: string[]) {
   const ctx = createRouter();
+  let calls = 0;
   (ctx.router as any).registry.get = (name: string) => name === 'pi'
     ? {
         name: 'pi',
         displayName: 'Pi',
         capabilities: { sessionResume: true },
-        listModels: async () => models,
+        listModels: async () => {
+          calls += 1;
+          return models;
+        },
       }
     : { name, displayName: name, capabilities: { sessionResume: false } };
-  return ctx;
+  return { ...ctx, calls: () => calls };
 }
 
 test('/models numbers the list and marks the current model', async () => {
@@ -921,15 +925,42 @@ test('/models numbers the list and marks the current model', async () => {
   assert.match(text, /\/model <编号>/);
 });
 
-test('/model <number> picks from the last /models list', async () => {
+test('/model <number> resolves against the current list, with no /models first', async () => {
   const { router, sessions, messages } = createRouterWithModels(['a/one', 'b/two']);
   sessions.update('u1', { defaultTool: 'pi' } as any);
 
-  await router.handleSlash('u1', '/models');
   await router.handleSlash('u1', '/model 2');
 
   assert.equal((sessions.get('u1') as any).model, 'b/two');
   assert.match(messages[messages.length - 1]?.text ?? '', /model → b\/two/);
+});
+
+test('/model <number> follows a list that changed since /models was printed', async () => {
+  const models = ['a/one', 'b/two'];
+  const ctx = createRouter();
+  (ctx.router as any).registry.get = (name: string) => name === 'pi'
+    ? { name: 'pi', displayName: 'Pi', capabilities: { sessionResume: true }, listModels: async () => models }
+    : { name, displayName: name, capabilities: { sessionResume: false } };
+  ctx.sessions.update('u1', { defaultTool: 'pi' } as any);
+
+  await ctx.router.handleSlash('u1', '/models');
+  models.unshift('c/zero');
+  await ctx.router.handleSlash('u1', '/model 2');
+
+  assert.equal((ctx.sessions.get('u1') as any).model, 'a/one');
+});
+
+test('/model <number> on a tool without listModels refuses instead of reusing another list', async () => {
+  const { router, sessions, messages, calls } = createRouterWithModels(['a/one']);
+  sessions.update('u1', { defaultTool: 'pi' } as any);
+  await router.handleSlash('u1', '/models');
+
+  sessions.update('u1', { defaultTool: 'codex' } as any);
+  await router.handleSlash('u1', '/model 1');
+
+  assert.match(messages[messages.length - 1]?.text ?? '', /不支持编号选择/);
+  assert.equal((sessions.get('u1') as any).model, undefined);
+  assert.equal(calls(), 1);
 });
 
 test('/model without an argument shows the current model and keeps it', async () => {
@@ -959,21 +990,10 @@ test('/model <number> reports the valid range and never sets an unknown index', 
   const { router, sessions, messages } = createRouterWithModels(['a/one', 'b/two']);
   sessions.update('u1', { defaultTool: 'pi', model: 'b/two' } as any);
 
-  await router.handleSlash('u1', '/models');
   await router.handleSlash('u1', '/model 9');
 
   assert.match(messages[messages.length - 1]?.text ?? '', /无效编号，范围 1-2/);
   assert.equal((sessions.get('u1') as any).model, 'b/two');
-});
-
-test('/model <number> before any /models points at /models', async () => {
-  const { router, sessions, messages } = createRouterWithModels(['a/one']);
-  sessions.update('u1', { defaultTool: 'pi' } as any);
-
-  await router.handleSlash('u1', '/model 1');
-
-  assert.match(messages[messages.length - 1]?.text ?? '', /先 \/models/);
-  assert.equal((sessions.get('u1') as any).model, undefined);
 });
 
 test('/model <name> still sets the model directly', async () => {

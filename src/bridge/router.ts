@@ -75,8 +75,6 @@ export class Router {
   private lastResponse = new Map<string, { tool: string; text: string }>();
   private pendingQuestions = new Map<string, PendingQuestion>();
   private _lastSessionList: Array<{ id: string; date: string; summary: string }> | null = null;
-  /** Numbered model list from the last /models, for /model <number>. */
-  private _lastModelList: { tool: string; models: string[] } | null = null;
 
   constructor(ilink: ILinkClient, registry: AdapterRegistry, sessions: SessionManager, config: BridgeConfig) {
     this.ilink = ilink;
@@ -515,7 +513,6 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
               await reply('没有可用的模型');
               return true;
             }
-            this._lastModelList = { tool: modelsTool, models };
             const current = (settings.model || '').trim();
             const lines = models.map((m, i) => `${m === current ? '✨' : ' '} ${i + 1}. ${m}`);
             await reply(`可用模型 (${models.length}个):\n${lines.join('\n')}\n\n回复 /model <编号> 选择`);
@@ -559,15 +556,25 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
           await reply(settings.model ? `model → ${settings.model}` : 'model → 默认（未设置）');
           return true;
         }
-        // Pure number selects from the last /models list; a model name is set as is.
+        // A pure number indexes the current tool's live list, so it never resolves
+        // against a list printed earlier or another tool's models.
         if (/^\d+$/.test(arg.trim())) {
-          if (!this._lastModelList) {
-            await reply('先 /models 查看列表，再用 /model <编号>');
+          const pickTool = settings.defaultTool || this.config.defaultTool;
+          const pickAdapter = this.registry.get(pickTool);
+          if (!pickAdapter?.listModels) {
+            await reply(`${pickAdapter?.displayName || pickTool} 不支持编号选择，用 /model <完整名>`);
             return true;
           }
-          const pick = this._lastModelList.models[parseInt(arg.trim(), 10) - 1];
+          let models: string[];
+          try {
+            models = await pickAdapter.listModels();
+          } catch (err) {
+            await reply(`获取模型列表失败: ${(err as Error).message}`);
+            return true;
+          }
+          const pick = models[parseInt(arg.trim(), 10) - 1];
           if (!pick) {
-            await reply(`无效编号，范围 1-${this._lastModelList.models.length}`);
+            await reply(models.length > 0 ? `无效编号，范围 1-${models.length}` : '没有可用的模型');
             return true;
           }
           this.sessions.update(uid, { model: pick });

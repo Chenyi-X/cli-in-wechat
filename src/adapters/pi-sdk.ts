@@ -106,6 +106,8 @@ export interface PiModelLike {
 export interface PiModelRuntimeLike {
   getModel(providerId: string, modelId: string): unknown;
   getAvailable(): Promise<readonly PiModelLike[]>;
+  /** Reloads models.json and provider config; older SDK builds may omit it. */
+  refresh?(options?: { allowNetwork?: boolean }): Promise<unknown>;
 }
 
 /** Resource loader subset needed to add SDK-side built-in extensions. */
@@ -272,6 +274,10 @@ export class PiAdapter implements CLIAdapter {
 
   async listModels(): Promise<string[]> {
     const runtime = await this.getModelRuntime();
+    // The runtime is created once and memoized, so a models.json edit would otherwise stay
+    // invisible until restart. refresh() rereads it; the network catalog refresh stays off,
+    // matching the create() path.
+    await runtime.refresh?.({ allowNetwork: false });
     const available = await runtime.getAvailable();
     return available.map((m) => `${m.provider}/${m.id}`);
   }
