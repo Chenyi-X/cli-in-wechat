@@ -9,7 +9,12 @@ import { SessionManager } from './session.js';
 import { formatResponse, formatTokens } from './formatter.js';
 import type { WeixinMessage } from '../ilink/types.js';
 import type { BridgeConfig, SummarizerConfig } from '../config.js';
-import { loadConfig, saveConfig } from '../config.js';
+import {
+  DEFAULT_SUMMARIZER_MODEL,
+  DEFAULT_SUMMARIZER_PROVIDER,
+  loadConfig,
+  saveConfig,
+} from '../config.js';
 import { DEFAULT_SETTINGS, type AskUserRequest, type MsgMode, type IntermediateMessage } from '../adapters/base.js';
 import type { DownloadedMedia } from '../utils/media.js';
 import { maskSecret } from '../utils/secret-scrub.js';
@@ -279,12 +284,25 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       return;
     }
 
-    if (normalized === 'off' || normalized === 'clear' || normalized === 'reset') {
+    if (normalized === 'off' || normalized === 'clear') {
+      // Written as a flag, not a deletion: with a built-in default provider, an empty
+      // config would mean "on" again.
       const latest = loadConfig();
-      delete latest.summarizer;
+      latest.summarizer = { ...(latest.summarizer || {}), enabled: false };
       saveConfig(latest);
-      this.config.summarizer = undefined;
-      await reply('摘要服务已关闭，Activity 超页时恢复分块发送。');
+      this.config.summarizer = latest.summarizer;
+      await reply('摘要服务已关闭，Activity 超页时恢复分块发送。\n重新开启: /summarizer on');
+      return;
+    }
+
+    if (normalized === 'on' || normalized === 'enable') {
+      const latest = loadConfig();
+      const next = { ...(latest.summarizer || {}) };
+      delete next.enabled;
+      latest.summarizer = next;
+      saveConfig(latest);
+      this.config.summarizer = next;
+      await reply(this.describeSummarizerStatus());
       return;
     }
 
@@ -317,7 +335,8 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
     const next: SummarizerConfig = parsed.provider
       ? { provider: parsed.provider, model: parsed.model, ...(parsed.apiKey ? { apiKey: parsed.apiKey } : {}) }
       : { endpoint, model: parsed.model, apiKey: parsed.apiKey };
-    // Style is a separate preference; re-writing credentials must not reset it.
+    // Style and the off switch are separate preferences; re-writing credentials keeps
+    // the style but turns the service back on.
     const existingStyle = this.config.summarizer?.style;
     if (existingStyle) next.style = existingStyle;
 
@@ -357,13 +376,8 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       return;
     }
 
-    if (!current) {
-      await reply('先配置摘要服务再用 style：/summarizer <provider>|<model>');
-      return;
-    }
-
     const isDefault = ['default', 'reset', 'plain', '默认'].includes(arg.toLowerCase());
-    const next: SummarizerConfig = { ...current };
+    const next: SummarizerConfig = { ...(current || {}) };
     if (isDefault) delete next.style;
     else next.style = arg;
 
@@ -379,29 +393,34 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
 
   private describeSummarizerStatus(): string {
     const cfg = this.config.summarizer;
-    if (!cfg) {
+    const creds = resolveSummarizerCredentials(cfg);
+
+    if (cfg?.enabled === false) {
       return [
-        '摘要服务: 未配置',
+        '摘要服务: 已关闭',
         'Activity 超过一页时按 (i/n) 分块发送。',
-        '',
-        '配置: /summarizer <endpoint>|<model>|<key>',
-        '复用 pi provider: /summarizer <provider>|<model>',
-        '例: /summarizer opencode-go|deepseek-v4.1-flash',
-        '关闭: /summarizer off',
+        '重新开启: /summarizer on',
       ].join('\n');
     }
 
-    const key = cfg.apiKey || (cfg.provider ? readPiKey(cfg.provider) : undefined);
-    const endpoint = cfg.endpoint
-      || (cfg.provider ? resolveProviderEndpoint(cfg.provider, cfg.model) : '')
-      || '未解析到';
+    if (!creds) {
+      return [
+        '摘要服务: 不可用',
+        `默认配置 ${DEFAULT_SUMMARIZER_PROVIDER}|${DEFAULT_SUMMARIZER_MODEL} 在本地 pi 目录里找不到密钥或端点。`,
+        'Activity 超过一页时按 (i/n) 分块发送。',
+        '',
+        '直接给凭据: /summarizer <endpoint>|<model>|<key>',
+        '或复用 pi provider: /summarizer <provider>|<model>',
+      ].join('\n');
+    }
+
     return [
       '摘要服务: 已配置',
-      `端点: ${endpoint}`,
-      `模型: ${cfg.model}`,
-      `来源: ${cfg.provider ? `pi:${cfg.provider}` : 'config.json'}`,
-      `密钥: ${maskSecret(key)}`,
-      `风格: ${cfg.style || 'plain（默认）'}`,
+      `端点: ${creds.endpoint}`,
+      `模型: ${creds.model}`,
+      `来源: ${creds.source}`,
+      `密钥: ${maskSecret(creds.apiKey)}`,
+      `风格: ${cfg?.style || 'plain（默认）'}`,
       '超时 60 秒；失败时 Activity 回退到分块。',
     ].join('\n');
   }

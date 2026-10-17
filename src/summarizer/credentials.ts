@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import type { SummarizerConfig } from '../config.js';
+import { DEFAULT_SUMMARIZER_MODEL, DEFAULT_SUMMARIZER_PROVIDER } from '../config.js';
 
 /** Everything one summarizer request needs. Never logged, never written back. */
 export interface SummarizerCredentials {
@@ -89,39 +90,43 @@ export function chatCompletionsUrl(endpoint: string): string {
 /**
  * Turn the stored config into live credentials.
  *
- * Two shapes are supported:
- *  - `{ provider, model }` — key from `~/.pi/agent/auth.json`, base URL from the local
- *    pi catalog. Nothing secret lives in the bridge config.
- *  - `{ endpoint, model, apiKey }` — written by the `/summarizer` command for keys the
- *    user pastes in WeChat.
- * Returns null when the summarizer is off or incompletely configured.
+ * Precedence:
+ *  1. `enabled: false` → off, regardless of anything else.
+ *  2. `{ endpoint, apiKey }` → what `/summarizer` wrote for a pasted key.
+ *  3. `{ provider, model }` → key from `~/.pi/agent/auth.json`, endpoint from the local
+ *     pi catalog. Nothing secret lives in the bridge config.
+ *  4. No endpoint, no provider → the built-in default provider, so the feature works out
+ *     of the box on a machine that already has that provider in pi.
+ *
+ * Returns null when nothing resolves — the caller then keeps the batched Activity path.
  */
 export function resolveSummarizerCredentials(
   config: SummarizerConfig | undefined,
 ): SummarizerCredentials | null {
-  if (!config || !config.model) return null;
+  if (config?.enabled === false) return null;
 
-  if (config.apiKey && config.endpoint) {
+  if (config?.apiKey && config.endpoint) {
     return {
       endpoint: config.endpoint.trim().replace(/\/+$/, ''),
-      model: config.model,
+      model: config.model || DEFAULT_SUMMARIZER_MODEL,
       apiKey: config.apiKey,
       source: 'config',
     };
   }
 
-  if (config.provider) {
-    const apiKey = config.apiKey || readPiKey(config.provider);
-    if (!apiKey) return null;
-    const endpoint = config.endpoint || resolveProviderEndpoint(config.provider, config.model);
-    if (!endpoint) return null;
-    return {
-      endpoint: endpoint.trim().replace(/\/+$/, ''),
-      model: config.model,
-      apiKey,
-      source: config.provider,
-    };
-  }
+  const provider = config?.provider
+    || (config?.model && !config.endpoint ? DEFAULT_SUMMARIZER_PROVIDER : undefined)
+    || DEFAULT_SUMMARIZER_PROVIDER;
+  const model = config?.model || DEFAULT_SUMMARIZER_MODEL;
+  const apiKey = config?.apiKey || readPiKey(provider);
+  if (!apiKey) return null;
+  const endpoint = config?.endpoint || resolveProviderEndpoint(provider, model);
+  if (!endpoint) return null;
 
-  return null;
+  return {
+    endpoint: endpoint.trim().replace(/\/+$/, ''),
+    model,
+    apiKey,
+    source: config?.provider || config?.model ? provider : `${provider}（默认）`,
+  };
 }

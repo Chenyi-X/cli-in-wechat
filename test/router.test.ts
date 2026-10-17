@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 
 import { Router, createSendFileMarkerStripper } from '../src/bridge/router.js';
@@ -66,6 +69,9 @@ function createRouter() {
     allowAllUsers: true,
     workDir: process.cwd(),
     tools: {},
+    // Off by default so no test reaches the network through the built-in default
+    // provider; tests that want a summary opt in explicitly.
+    summarizer: { enabled: false },
   };
 
   const router = new Router(ilink as any, registry as any, sessions as any, config);
@@ -1205,7 +1211,7 @@ test('an over-page Activity block is summarized into one message instead of batc
   assert.equal(messages.filter((m) => /^Activity \(\d\/\d\)$/.test(m.text)).length, 0);
 });
 
-test('without a configured summarizer the over-page block keeps the existing batching', async () => {
+test('with the summarizer off the over-page block keeps the existing batching', async () => {
   const { router, sessions, messages } = createRouter();
   sessions.update('u1', { msgMode: 'normal' } as any);
   stubOverflowAdapter(router);
@@ -1257,14 +1263,33 @@ test('/new resets the summarizer notice so a later fallback is reported again', 
   assert.equal(messages.filter((m) => m.text.includes('摘要服务不可用，已改分块')).length, 2);
 });
 
-test('/summarizer without arguments explains how to configure it', async () => {
+test('/summarizer reports the off switch', async () => {
   const { router, messages } = createRouter();
 
   await router.handleSlash('u1', '/summarizer');
 
   const text = messages[messages.length - 1]?.text ?? '';
-  assert.match(text, /摘要服务: 未配置/);
-  assert.match(text, /\/summarizer <endpoint>\|<model>\|<key>/);
+  assert.match(text, /摘要服务: 已关闭/);
+  assert.match(text, /\/summarizer on/);
+});
+
+test('/summarizer without a resolvable default says so and keeps batching', async () => {
+  const { router, messages } = createRouter();
+  router.config.summarizer = undefined;
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const emptyDir = mkdtempSync(join(tmpdir(), 'pi-empty-'));
+  process.env.PI_CODING_AGENT_DIR = emptyDir;
+  try {
+    await router.handleSlash('u1', '/summarizer');
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(emptyDir, { recursive: true, force: true });
+  }
+
+  const text = messages[messages.length - 1]?.text ?? '';
+  assert.match(text, /摘要服务: 不可用/);
+  assert.match(text, /opencode-go\|deepseek-v4\.1-flash/);
 });
 
 test('/summarizer rejects a malformed argument with the syntax instead of writing config', async () => {
@@ -1273,7 +1298,8 @@ test('/summarizer rejects a malformed argument with the syntax instead of writin
   await router.handleSlash('u1', '/summarizer https://host/v1');
 
   assert.match(messages[messages.length - 1]?.text ?? '', /格式: \/summarizer/);
-  assert.equal(router.config.summarizer, undefined);
+  // Nothing written: the config still carries only the off switch from createRouter().
+  assert.deepEqual(router.config.summarizer, { enabled: false });
 });
 
 test('/summarize is no longer an alias of /compact and answers as unknown', async () => {

@@ -346,3 +346,30 @@ test('probeSummarizer reports the failure reason instead of throwing', async () 
     globalThis.fetch = original;
   }
 });
+
+test('the built-in default provider applies when no credentials are configured', () => {
+  const fixture = withPiDir({ 'auth.json': PI_AUTH, 'models-store.json': PI_STORE });
+  try {
+    const creds = resolveSummarizerCredentials(undefined);
+    assert.equal(creds?.apiKey, 'oc_testkeyvalue123456');
+    assert.equal(creds?.model, 'deepseek-v4.1-flash');
+    assert.equal(creds?.endpoint, 'https://opencode.ai/inference/go/v1');
+    assert.match(creds?.source ?? '', /默认/);
+
+    // A style-only config must not lose the default credentials.
+    const styled = resolveSummarizerCredentials({ style: 'retro' });
+    assert.equal(styled?.apiKey, 'oc_testkeyvalue123456');
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('the off switch wins over a resolvable default', () => {
+  const fixture = withPiDir({ 'auth.json': PI_AUTH, 'models-store.json': PI_STORE });
+  try {
+    assert.equal(resolveSummarizerCredentials({ enabled: false }), null);
+    assert.equal(resolveSummarizerCredentials({ enabled: false, style: 'retro' }), null);
+  } finally {
+    fixture.restore();
+  }
+});

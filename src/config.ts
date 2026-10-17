@@ -38,19 +38,26 @@ export interface ToolConfig {
  * Credentials for the activity summarizer — an independent LLM call used only when a
  * normal-mode Activity block outgrows one WeChat page.
  *
- * Two shapes: `{ provider, model }` reuses a pi provider (key read from
- * `~/.pi/agent/auth.json` at request time, never stored here), while
- * `{ endpoint, model, apiKey }` is what `/summarizer` writes when the user pastes a key
- * over WeChat. Absent = the feature is off and Activity keeps its batched format.
+ * Three shapes: `{ provider, model }` reuses a pi provider (key read from
+ * `~/.pi/agent/auth.json` at request time, never stored here), `{ endpoint, model,
+ * apiKey }` is what `/summarizer` writes when the user pastes a key over WeChat, and a
+ * config with neither (style only) leaves the built-in default in charge.
  */
 export interface SummarizerConfig {
+  /** `false` = switched off explicitly. Absent = use whatever the default resolves to. */
+  enabled?: boolean;
   provider?: string;
   endpoint?: string;
-  model: string;
+  model?: string;
   apiKey?: string;
   /** Writing style for the activity page: a preset name or free text. Absent = plain. */
   style?: string;
 }
+
+/** Used when no endpoint or provider is configured. The model id must exist in the
+ *  local pi catalog; if it does not resolve, the summarizer stays off. */
+export const DEFAULT_SUMMARIZER_PROVIDER = 'opencode-go';
+export const DEFAULT_SUMMARIZER_MODEL = 'deepseek-v4.1-flash';
 
 export interface BridgeConfig {
   defaultTool: string;
