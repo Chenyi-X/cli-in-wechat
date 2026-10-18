@@ -26,6 +26,7 @@ const MAX_PROMPT_BYTES = 32_768;
  *  user can write their own instruction without a code change. */
 export const SUMMARY_STYLE_PRESETS: Record<string, string> = {
   plain: '平实地按时间顺序叙述做了什么，只写动作和结果，不加评价。',
+  detailed: '尽量叙说原文件夹名、文件名和工具原名，不要省略关键步骤。',
   terse: '用短句写，一句一件事，不写铺垫和过渡，能省的字都省。',
   retro: '用复盘口吻，说清每一步为什么这么做，以及哪里返工了、为什么。',
   report: '先说结论，再补依据；读者只需知道结果和它靠什么得到。',
@@ -36,6 +37,7 @@ export const SUMMARY_STYLE_PRESETS: Record<string, string> = {
 /** Chinese aliases; they only need to point at a preset above. */
 const STYLE_ALIASES: Record<string, string> = {
   '平实': 'plain',
+  '详细': 'detailed',
   '简洁': 'terse',
   '复盘': 'retro',
   '汇报': 'report',
@@ -56,13 +58,19 @@ export function resolveStyleInstruction(style?: string): string {
 }
 
 const SYSTEM_PROMPT_HEAD = [
-  '你是活动日志作者。输入是一段 Agent 执行日志（按时间排列的工具调用）。',
-  '用中文写这段执行，规则：',
-  '- 一页以内，400 字左右；超了就合并步骤，不要靠删结果来压长度。',
-  '- 可以分段，可以用少量列表或加粗，读者在微信里看到的是纯文本。',
-  '- 按时间讲清做了什么，同类操作合并说，文件名、命令、工具名照抄原文不意译。',
-  '- 有报错或重试的步骤要点明，不要写成一路顺风。',
-  '- 末尾交代结果状态：完成、未完成，或卡在哪里。',
+  '我将会输入是一段 Agent 执行日志（按时间排列的工具调用）。',
+  '',
+  '你需要对其生成摘要：',
+  '',
+  '先生成很简单的自然语言一段话',
+  '',
+  '总之就是合并步骤，归纳步骤，抽象出来。',
+  '',
+  '然后',
+  '',
+  '- 按时间讲清做了什么，同类操作合并。',
+  '- 如果是要写作风格是详细，那就尽量叙说原文件夹名和工具原名等。',
+  '- 如果是简洁，就合并概括干了什么，',
   '- 不写问候语，不解释你自己的写法。',
 ].join('\n');
 
@@ -214,7 +222,7 @@ export async function summarizeActivity(
         { role: 'system', content: buildSystemPrompt(style) },
         { role: 'user', content: buildActivityPrompt(records, taskPrompt) },
       ],
-      { timeoutMs: SUMMARY_TIMEOUT_MS, maxTokens: 2_000, temperature: 0.2, label: 'activity-summary' },
+      { timeoutMs: SUMMARY_TIMEOUT_MS, maxTokens: 4_000, temperature: 0.2, label: 'activity-summary' },
     );
     const page = normalizeSummaryPage(content);
     if (!page) throw new Error('摘要为空');
