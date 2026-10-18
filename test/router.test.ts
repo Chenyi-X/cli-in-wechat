@@ -1203,7 +1203,7 @@ test('an over-page Activity block is summarized into one message instead of batc
   }
 
   assert.equal(messages[0].text, '正在整理活动…');
-  assert.equal(messages[1].text, 'Activity（摘要）\n逐步执行。小结：完成');
+  assert.equal(messages[1].text, 'Activity（摘要）\n1. 逐步执行\n小结：完成');
   assert.equal(messages[1].options?.priority, 'activity');
   assert.equal(messages.length, 3);
   assert.match(messages[2].text, /^任务完成/);

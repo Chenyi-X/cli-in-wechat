@@ -57,9 +57,9 @@ export function resolveStyleInstruction(style?: string): string {
 
 const SYSTEM_PROMPT_HEAD = [
   '你是活动日志作者。输入是一段 Agent 执行日志（按时间排列的工具调用）。',
-  '用中文自然段写这段执行，规则：',
-  '- 一到两段散文，不要编号、列表符、标题、粗体、代码块。',
-  '- 整段不超过 400 字，超了就合并步骤，不要靠删结果来压长度。',
+  '用中文写这段执行，规则：',
+  '- 一页以内，400 字左右；超了就合并步骤，不要靠删结果来压长度。',
+  '- 可以分段，可以用少量列表或加粗，读者在微信里看到的是纯文本。',
   '- 按时间讲清做了什么，同类操作合并说，文件名、命令、工具名照抄原文不意译。',
   '- 有报错或重试的步骤要点明，不要写成一路顺风。',
   '- 末尾交代结果状态：完成、未完成，或卡在哪里。',
@@ -118,40 +118,12 @@ export function extractChatContent(payload: unknown): string {
   return '';
 }
 
-/** Trim model output to one page of prose. A model that slips back into list form still
- *  produces readable text: markers are dropped and consecutive lines are joined into
- *  sentences, rather than the page being thrown away. */
+/** Keep the model's own formatting and only enforce the page budget: the caller sends
+ *  this as plain text into one WeChat bubble, so the length cap is the hard requirement
+ *  and everything else is the model's call. */
 export function normalizeSummaryPage(raw: string): string {
-  const withoutFences = raw
-    .replace(/\r/g, '')
-    .replace(/^\s*```[a-zA-Z]*\s*$/gm, '')
-    .replace(/```/g, '');
-
-  const paragraphs: string[] = [];
-  let current: string[] = [];
-  const flush = (): void => {
-    if (current.length === 0) return;
-    paragraphs.push(current.join(''));
-    current = [];
-  };
-
-  for (const rawLine of withoutFences.split('\n')) {
-    const line = rawLine
-      .replace(/^\s*#{1,6}\s*/, '')
-      .replace(/^\s*(?:[-*•]|•)\s+/, '')
-      .replace(/^\s*\d+[.、)]\s*/, '')
-      .replace(/\*\*/g, '')
-      .replace(/^activity\s*[:：]?$/i, '')
-      .trim();
-    if (!line) { flush(); continue; }
-    const previous = current[current.length - 1];
-    if (previous && !/[。！？；：…）」』]$/.test(previous)) current.push('。');
-    current.push(line);
-  }
-  flush();
-
-  const joined = paragraphs.slice(0, 3).join('\n\n');
-  return truncateAtSentence(joined, SUMMARY_MAX_CHARS);
+  const trimmed = raw.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  return truncateAtSentence(trimmed, SUMMARY_MAX_CHARS);
 }
 
 /** Cut on a sentence boundary when one is available inside the budget. */

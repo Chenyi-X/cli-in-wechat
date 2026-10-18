@@ -159,30 +159,21 @@ test('buildActivityPrompt reports how many earlier calls were dropped', () => {
   assert.match(prompt, /11\. \[bash\] cmd-10/);
 });
 
-test('normalizeSummaryPage turns a stray list back into prose instead of dropping the page', () => {
-  assert.equal(
-    normalizeSummaryPage('```text\nActivity\n1. 读文件\n2. 跑测试\n小结：完成\n```'),
-    '读文件。跑测试。小结：完成',
-  );
-  assert.equal(normalizeSummaryPage('- 改适配器\n- 跑测试'), '改适配器。跑测试');
-  assert.equal(normalizeSummaryPage('## 活动\n**正文**一段'), '活动。正文一段');
+test('normalizeSummaryPage keeps whatever formatting the model produced', () => {
+  const raw = '1. 读文件\n2. 跑测试\n\n**小结**：完成。';
+  assert.equal(normalizeSummaryPage(raw), raw);
+  assert.equal(normalizeSummaryPage('```text\nA\n```'), '```text\nA\n```');
 });
 
-test('normalizeSummaryPage keeps paragraphs and cuts on a sentence boundary', () => {
-  assert.equal(
-    normalizeSummaryPage('第一段说完。\n\n第二段说完。'),
-    '第一段说完。\n\n第二段说完。',
-  );
+test('normalizeSummaryPage collapses extra blank lines and trims', () => {
+  assert.equal(normalizeSummaryPage('\n\n第一段。\n\n\n\n第二段。\n\n'), '第一段。\n\n第二段。');
+});
 
-  const long = `${'这是一句话。'.repeat(400)}`;
+test('normalizeSummaryPage cuts on a sentence boundary at the page budget', () => {
+  const long = '这是一句话。'.repeat(400);
   const capped = normalizeSummaryPage(long);
   assert.ok(capped.length <= SUMMARY_MAX_CHARS);
   assert.ok(capped.endsWith('。'));
-});
-
-test('normalizeSummaryPage caps the paragraph count', () => {
-  const page = normalizeSummaryPage(['一。', '二。', '三。', '四。', '五。'].join('\n\n'));
-  assert.equal(page.split('\n\n').length, 3);
 });
 
 test('style presets and free text resolve to the sentence that steers the model', () => {
@@ -276,7 +267,7 @@ test('summarizeActivity posts to chat/completions and returns the condensed page
       source: 'test',
     }, '跑测试');
 
-    assert.equal(page, '读文件。跑测试。小结：全部通过');
+    assert.equal(page, '1. 读文件\n2. 跑测试\n小结：全部通过');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].url, 'https://opencode.ai/inference/go/v1/chat/completions');
     const headers = requests[0].init.headers as Record<string, string>;
