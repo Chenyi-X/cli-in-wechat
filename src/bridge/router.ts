@@ -358,7 +358,6 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
       `密钥: ${maskSecret(apiKey)}`,
       `探活: ${probe.ok ? probe.detail : `失败：${probe.detail}`}`,
       probe.ok ? '' : '凭据已保存；任务结束时如仍不可用会自动回退到分块。',
-      '建议 2 分钟内撤回上面那条含密钥的消息。',
     ].filter(Boolean).join('\n'));
   }
 
