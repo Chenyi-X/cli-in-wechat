@@ -872,7 +872,7 @@ const noTrailingSlash = unquoted.replace(/\/+$/, '');
         if (modelsAdapter?.listModels) {
           try {
             const models = await modelsAdapter.listModels();
-            await printModels(models, '回复 /model <编号> 选择；目录陈旧时用 /models update 联网同步');
+            await printModels(models, '/model 编号或名字 选择模型\n/models update 实时刷新模型列表');
           } catch (err) {
             await reply(`获取模型列表失败: ${(err as Error).message}`);
           }

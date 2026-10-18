@@ -287,7 +287,7 @@ test('/models is served by the current tool when its adapter implements listMode
 
   assert.equal(
     messages[messages.length - 1]?.text,
-    '可用模型 (2个):\n  1. zai/glm-5.3\n  2. anthropic/claude-opus-4-5\n\n回复 /model <编号> 选择；目录陈旧时用 /models update 联网同步',
+    '可用模型 (2个):\n  1. zai/glm-5.3\n  2. anthropic/claude-opus-4-5\n\n/model 编号或名字 选择模型\n/models update 实时刷新模型列表',
   );
 });
 
@@ -929,7 +929,7 @@ test('/models numbers the list and marks the current model', async () => {
   assert.match(text, /可用模型 \(2个\)/);
   assert.match(text, / {2}1\. anthropic\/opus-4-5/);
   assert.match(text, /✨ 2. zai\/glm-5\.3/);
-  assert.match(text, /\/model <编号>/);
+  assert.match(text, /\/model 编号或名字 选择模型\n\/models update 实时刷新模型列表/);
 });
 
 test('/model <number> resolves against the current list, with no /models first', async () => {
