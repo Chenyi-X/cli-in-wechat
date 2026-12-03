@@ -2,7 +2,13 @@
 
 在微信中运行主流 AI 编程 CLI 工具 —— 通过微信 ClawBot 官方 iLink Bot API 实现。
 
-**支持的工具：** Claude Code / Codex CLI / Gemini CLI / Kimi Code / OpenCode
+**支持的工具：** Claude Code / Codex CLI / Gemini CLI / Kimi Code / OpenCode / **pi**
+
+> 本仓库是 [sgaofen/cli-in-wechat](https://github.com/sgaofen/cli-in-wechat) 的 fork
+> （[Chenyi-X/cli-in-wechat](https://github.com/Chenyi-X/cli-in-wechat)），在上游基础上增加
+> pi 适配器与 pi 专属功能：`/mode full`（工具集交给 pi settings，含 codemode 扩展）、
+> `/history` 正文回看、`/models` 编号选择与 `/models update` 目录同步、
+> `/summarizer` Activity 摘要页。命令表见下方完整列表。
 
 ## 它是什么
 
@@ -13,12 +19,12 @@
     ↕  iLink Bot API — 微信官方消息通道 (不封号)
 桥接服务 (你的电脑)
     ↕  spawn / Agent SDK
-claude -p / codex exec / gemini -p / kimi -p / opencode run
+claude -p / codex exec / gemini -p / kimi -p / opencode run / pi (SDK)
 ```
 
 ## 功能
 
-- **5 大 CLI 工具**，通过 `@` 前缀随时切换
+- **6 大 CLI 工具**（含 pi），通过 `@` 前缀随时切换
 - **最高权限默认开启**
 - **AskUserQuestion**：Claude Code 的交互式提问转发到微信（Agent SDK）
 - **会话续接**：连续对话自动保持上下文
@@ -28,13 +34,15 @@ claude -p / codex exec / gemini -p / kimi -p / opencode run
 - **40+ `/` 命令**覆盖所有 CLI 核心 flag
 - **微信引用消息智能路由**：回复哪条消息就由哪个工具接手
 
-## 安装
+## 快速部署
 
-### 前置要求
+整套部署只有四步，可以直接把本节交给 agent 执行。
 
-- **Node.js** >= 18
-- **微信** 已启用 ClawBot 插件（我 → 设置 → 插件）
-- 至少一个 CLI 工具：
+### 第 1 步：检查前置
+
+- `node -v` ≥ 18
+- 微信已启用 ClawBot 插件：我 → 设置 → 插件
+- 至少一个 CLI 工具（装哪个都行，bridge 启动时自动检测已安装的）：
 
 ```bash
 npm install -g @anthropic-ai/claude-code   # Claude Code
@@ -42,29 +50,66 @@ npm install -g @openai/codex                # Codex CLI
 npm install -g @google/gemini-cli           # Gemini CLI
 npm install -g @moonshot-ai/kimi-code       # Kimi Code (或 curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash)
 brew install opencode-ai/tap/opencode       # OpenCode
+npm install -g @earendil-works/pi-coding-agent   # pi
 ```
 
-### 运行
-
-```bash
-git clone https://github.com/sgaofen/cli-in-wechat.git
-cd cli-in-wechat
-npm install
-npm run dev           # 开发模式
-npm run dev:debug     # 调试模式
-```
-
-首次运行显示 QR 码，用微信扫码登录 ClawBot。
-
-### CLI 工具认证
+CLI 自身的账号登录各跑一次即可：
 
 ```bash
 claude          # Anthropic 订阅账号
 codex           # ChatGPT 账号
 gemini          # 设置 GEMINI_API_KEY 或 OAuth
 kimi login      # Kimi OAuth
+pi              # pi 首次启动按引导登录
 # OpenCode: 设置 ANTHROPIC_API_KEY / OPENAI_API_KEY 等环境变量
 ```
+
+### 第 2 步：获取代码并构建
+
+```bash
+git clone https://github.com/Chenyi-X/cli-in-wechat.git
+cd cli-in-wechat
+npm install        # prepare 钩子会自动执行 tsc 构建，产出 dist/
+```
+
+### 第 3 步：登录微信
+
+```bash
+npm start          # 运行构建产物 dist/index.js
+# 或 npm run dev / npm run dev:debug（tsx 直跑源码，无需先构建）
+```
+
+首次启动在终端打印二维码，用微信扫码，凭据写入 `~/.wx-ai-bridge/credentials.json`。
+
+### 第 4 步：验证
+
+1. 启动日志出现 `桥接服务已启动`，以及每个工具的检测结果 `[ok] 名称` 或 `[--] 名称 未安装`
+2. 手机微信给 Bot 发 `@claude 你好`（换成你实际装的工具名，如 `@pi 你好`），收到回复即部署完成
+3. 需要更多日志时加 `--debug` 重启
+
+### 配置
+
+`~/.wx-ai-bridge/config.json`（首次运行自动生成，无配置也能跑）：
+
+```jsonc
+{
+  "defaultTool": "claude",
+  "workDir": "C:\\path\\to\\project",
+  "cliTimeout": 3600000,
+  "allowedUsers": [],        // 留空时仅允许当前扫码登录用户
+  "allowAllUsers": false,    // 仅在明确需要公开访问时设为 true
+  "tools": {
+    "claude": { "args": ["--max-turns", "50"] }
+  }
+}
+```
+
+> **安全：默认只允许当前扫码登录用户。** 如需增加管理员，填写 `allowedUsers`；
+> 只有显式设置 `allowAllUsers: true` 才会让任意好友以完整权限运行 CLI。
+
+### 改代码后生效
+
+改了 `src/` 必须 `npm run build` 然后重启进程——Node 把 `dist/` 读进内存，不重启跑的还是旧代码。
 
 ## 使用方法
 
@@ -207,26 +252,6 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 > `full`：pi 专属档——不传工具白名单/排除项，工具集由 pi 自身 settings 决定（`defaultTools` + 全部扩展/自定义工具）。bridge 建会话时注册 pi 的 codemode 扩展并用 `defaultTools: ["+codemode"]` 激活。其他工具收到 `full` 时静默按 `auto` 处理。
 > Kimi 非交互模式（`-p`）永远是 auto 权限，`--prompt` 不能与 `--yolo/--auto/--plan` 同用，故 `/mode` 对 Kimi 无效。
 
-## 配置
-
-`~/.wx-ai-bridge/config.json`：
-
-```jsonc
-{
-  "defaultTool": "claude",
-  "workDir": "/Users/you",
-  "cliTimeout": 300000,
-  "allowedUsers": [],        // 留空时仅允许当前扫码登录用户
-  "allowAllUsers": false,    // 仅在明确需要公开访问时设为 true
-  "tools": {
-    "claude": { "args": ["--max-turns", "50"] }
-  }
-}
-```
-
-> **安全：默认只允许当前扫码登录用户。** 如需增加管理员，请填写 `allowedUsers`；
-> 只有显式设置 `allowAllUsers: true` 才会允许任意好友以完整权限运行 CLI。
-
 ## 网络与代理（故障排查）
 
 所有对微信接口的请求都带 **超时 + 指数退避抖动重试 + 可读诊断**。瞬时网络抖动
@@ -252,31 +277,37 @@ Claude Code 需要你做选择时，问题自动转发到微信：
 ```
 src/
 ├── index.ts              # 入口
-├── config.ts             # 配置
-├── cli/                  # 子命令
+├── config.ts             # 配置 (~/.wx-ai-bridge/config.json)
+├── cli/
 │   └── send.ts           # wcli send：发送本地文件到微信
 ├── ilink/                # 微信 iLink Bot API
-│   ├── types.ts          # 协议类型
 │   ├── auth.ts           # QR 扫码登录
-│   └── client.ts         # 长轮询 + 发消息 + typing
+│   ├── client.ts         # 长轮询 + 发消息 + typing
+│   ├── outbox.ts         # 发送队列（存活性与重试）
+│   ├── delivery-planner.ts / send-result.ts / text-chunk.ts / quota.ts / diagnostics.ts
+│   └── types.ts          # 协议类型
 ├── adapters/             # CLI 工具适配器
 │   ├── base.ts           # 接口 + 共享 helpers (spawnCli: 绕 .cmd shim 直连 node/exe, argv 逐字)
 │   ├── claude.ts         # Agent SDK + CLI 降级
 │   ├── codex.ts          # codex exec + stdin 传参
 │   ├── gemini.ts         # gemini + stdin 传参 (-o json)
 │   ├── kimi.ts           # kimi -p (argv 传参, spawnCli 防 cmd.exe 损坏) + --continue 续会话
-│   ├── opencode.ts       # opencode run --format json
+│   ├── opencode-sdk.ts / opencode.ts / opencode-jsonl.ts   # OpenCode SDK 优先，CLI 回退
+│   ├── pi-sdk.ts         # pi SDK 适配器（模型/用量/正文回看/full 档）
 │   └── registry.ts       # 自动检测已安装工具
 ├── bridge/               # 桥接逻辑
 │   ├── session.ts        # 会话持久化 (原子写)
 │   ├── formatter.ts      # 响应格式化
-│   └── router.ts         # @ 路由 + / 命令 + >> 接力 + 链式调用
-│                         # + /resume 历史会话浏览
-│                         # + AskUserQuestion 微信转发
-└── utils/               # 工具库
+│   └── router.ts         # @ 路由 + / 命令 + >> 接力 + 链式调用 + AskUserQuestion 微信转发
+├── summarizer/           # Activity 超页时的独立 LLM 摘要
+│   ├── activity-summary.ts
+│   └── credentials.ts    # 凭据解析（配置 / pi auth.json）
+└── utils/
     ├── http.ts           # 带超时/重试/代理的 fetch (issue #18)
     ├── media.ts          # 媒体下载 + AES 解密 + 文件名净化
     ├── crypto.ts         # AES-ECB / 签名工具
+    ├── secret-scrub.ts   # 日志脱敏
+    ├── single-instance.ts
     └── logger.ts         # 分级日志
 ```
 
