@@ -36,7 +36,16 @@ claude -p / codex exec / gemini -p / kimi -p / opencode run / pi (SDK)
 
 ## 快速部署
 
-整套部署只有四步，可以直接把本节交给 agent 执行。
+**不想读文档？把下面这段直接发给你的 agent：**
+
+```text
+把 https://github.com/Chenyi-X/cli-in-wechat clone 到本地任意目录，执行 npm install，
+再 npm start，按仓库 README 验证到最后一行“桥接服务已启动”。微信扫码和 CLI 账号
+登录两步留给我，做到启动成功就停。
+```
+
+全程只有两件事必须人来做：**微信扫码**、**CLI 账号登录**。其余步骤按
+「命令 → 预期输出 → 不对怎么办」列出，每步可自查。
 
 ### 第 1 步：检查前置
 
@@ -53,17 +62,6 @@ brew install opencode-ai/tap/opencode       # OpenCode
 npm install -g @earendil-works/pi-coding-agent   # pi
 ```
 
-CLI 自身的账号登录各跑一次即可：
-
-```bash
-claude          # Anthropic 订阅账号
-codex           # ChatGPT 账号
-gemini          # 设置 GEMINI_API_KEY 或 OAuth
-kimi login      # Kimi OAuth
-pi              # pi 首次启动按引导登录
-# OpenCode: 设置 ANTHROPIC_API_KEY / OPENAI_API_KEY 等环境变量
-```
-
 ### 第 2 步：获取代码并构建
 
 ```bash
@@ -72,20 +70,37 @@ cd cli-in-wechat
 npm install        # prepare 钩子会自动执行 tsc 构建，产出 dist/
 ```
 
-### 第 3 步：登录微信
+- 预期：结束时无 `npm error`，仓库根目录出现 `dist/`
+- 不对：卡在 `tsc` 报错 → 重跑一次 `npm install`；仍失败把报错原文贴出来
+
+### 第 3 步：启动
 
 ```bash
 npm start          # 运行构建产物 dist/index.js
 # 或 npm run dev / npm run dev:debug（tsx 直跑源码，无需先构建）
 ```
 
-首次启动在终端打印二维码，用微信扫码，凭据写入 `~/.wx-ai-bridge/credentials.json`。
+- 预期：日志逐行出现 `[ok] 名称`（检测到的工具），最后一行 `桥接服务已启动`
+- 不对：全是 ` [--] 名称 未安装` → 回第 1 步至少装一个 CLI 工具，重启
+- 不对：输出 `需要登录微信 ClawBot...` 并打印二维码 → **这就是 agent 的终点**，
+  把终端留给用户扫码，不要反复重启
+- 已登录过则直接显示 `使用已保存的登录凭据`，凭据在 `~/.wx-ai-bridge/credentials.json`
 
-### 第 4 步：验证
+### 第 4 步：人来收尾
 
-1. 启动日志出现 `桥接服务已启动`，以及每个工具的检测结果 `[ok] 名称` 或 `[--] 名称 未安装`
-2. 手机微信给 Bot 发 `@claude 你好`（换成你实际装的工具名，如 `@pi 你好`），收到回复即部署完成
-3. 需要更多日志时加 `--debug` 重启
+1. 微信扫第 3 步的二维码（ClawBot 插件：我 → 设置 → 插件）
+2. CLI 账号登录各跑一次：`claude` / `codex` / `gemini` / `kimi login` / `pi`
+   （首次启动按引导登录）；OpenCode 设 `ANTHROPIC_API_KEY` 等环境变量
+3. 手机微信给 Bot 发 `@claude 你好`（换成实际装的工具名，如 `@pi 你好`），
+   收到回复即部署完成
+
+### 失败速查
+
+| 现象 | 处理 |
+|---|---|
+| 启动即 `ECONNRESET` / `fetch failed` | 见下方「网络与代理」：`HTTPS_PROXY` + `npm i undici` |
+| 终端里改了代码，行为没变 | `npm run build` 后重启进程，见「改代码后生效」 |
+| 一段时间后要求重新扫码 | token 过期会自动重新出码，扫一次即可，不用重装 |
 
 ### 配置
 
